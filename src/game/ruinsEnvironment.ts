@@ -1713,7 +1713,7 @@ export function buildRuinsEnvironment(
   };
 
   const grassCarpet = createInstancedMeadowGrass({
-    count: 4500,
+    count: 2000,
     areaSize: 48,
     center: new THREE.Vector3(0, -0.045, 0),
     isValidSpot: isMeadowSpot,

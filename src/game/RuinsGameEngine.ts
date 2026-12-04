@@ -66,6 +66,7 @@ export class RuinsGameEngine {
 
   private isSoftwareGl: boolean;
   private renderer: THREE.WebGLRenderer;
+  private sunLight: THREE.DirectionalLight;
   private composer: EffectComposer | null = null;
   private composerTarget: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
@@ -108,7 +109,7 @@ export class RuinsGameEngine {
 
   private frameId = 0;
   private disposed = false;
-  private lastTimeMs = performance.now();
+  private timer = new THREE.Timer();
   private elapsed = 0;
   private lastHudKey = '';
   private resizeObserver: ResizeObserver;
@@ -125,6 +126,7 @@ export class RuinsGameEngine {
     this.onStateChange = onStateChange;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.audio = new RuinsAudioEngine();
+    this.timer.connect(document);
 
     // Renderer configured cleanly per GPU vs Software-WebGL path
     this.renderer = new THREE.WebGLRenderer({
@@ -134,9 +136,9 @@ export class RuinsGameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -168,21 +170,22 @@ export class RuinsGameEngine {
     const hemi = new THREE.HemisphereLight(0x8ec6ec, 0x2c4668, 0.58);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffda86, 2.48);
-    sun.position.set(28, 19, -5);
-    sun.castShadow = !this.isSoftwareGl;
-    sun.shadow.mapSize.width = 1024;
-    sun.shadow.mapSize.height = 1024;
-    sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 85;
+    this.sunLight = new THREE.DirectionalLight(0xffda86, 2.48);
+    this.sunLight.position.set(28, 19, -5);
+    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 85;
     const d = 26;
-    sun.shadow.camera.left = -d;
-    sun.shadow.camera.right = d;
-    sun.shadow.camera.top = d;
-    sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.02;
-    this.scene.add(sun);
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.02;
+    this.sunLight.shadow.autoUpdate = false;
+    this.sunLight.shadow.needsUpdate = true;
+    this.scene.add(this.sunLight);
 
     // Subtle warm bounce rim light from sunlit stone courtyard
     const rimLight = new THREE.DirectionalLight(0xffefc2, 0.36);
@@ -341,6 +344,7 @@ export class RuinsGameEngine {
     this.keysHeld.clear();
     this.jumpJustPressed = false;
     this.interactJustPressed = false;
+    this.timer.reset();
 
     if (this.phase === 'title') {
       this.phase = 'playing';
@@ -365,6 +369,7 @@ export class RuinsGameEngine {
     if (this.phase !== 'paused') return;
     this.phase = 'playing';
     this.keysHeld.clear();
+    this.timer.reset();
     this.audio.ensureStarted();
     this.audio.setPaused(false);
     this.onStateChange('playing');
@@ -377,6 +382,7 @@ export class RuinsGameEngine {
     this.keysHeld.clear();
     this.jumpJustPressed = false;
     this.interactJustPressed = false;
+    this.timer.reset();
 
     // Reset stones back into scene root and initial positions
     for (const s of this.stones) {
@@ -389,6 +395,7 @@ export class RuinsGameEngine {
       s.z = s.initialZ;
       s.discovered = false;
     }
+    this.sunLight.shadow.needsUpdate = true;
 
     this.player = this.createInitialPlayer();
     this.cameraYaw = 0;
@@ -478,6 +485,7 @@ export class RuinsGameEngine {
   private handleWindowBlur = (): void => {
     this.keysHeld.clear();
     this.draggingCamera = false;
+    this.timer.reset();
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
@@ -525,7 +533,7 @@ export class RuinsGameEngine {
     const height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(width, height);
     if (this.composer) {
       try {
@@ -576,10 +584,8 @@ export class RuinsGameEngine {
   private tick = (): void => {
     if (this.disposed) return;
 
-    const nowMs = performance.now();
-    const rawDt = Math.max(0.001, (nowMs - this.lastTimeMs) / 1000);
-    this.lastTimeMs = nowMs;
-    const dt = Math.min(rawDt, 0.05);
+    this.timer.update();
+    const dt = Math.min(Math.max(this.timer.getDelta(), 0.001), 0.05);
 
     if (this.phase === 'title') {
       this.elapsed += dt;
@@ -725,6 +731,7 @@ export class RuinsGameEngine {
       }
 
       this.audio.playPickupStone();
+      this.sunLight.shadow.needsUpdate = true;
       this.envAssets.spawnBurst(candidate.x, candidate.y + 0.45, candidate.z, 0xffe08a, 6, 2.2);
       this.pushHudSnapshot(true);
       return;
@@ -753,6 +760,7 @@ export class RuinsGameEngine {
       vis.group.scale.setScalar(1);
       vis.highlightRing.visible = true;
     }
+    this.sunLight.shadow.needsUpdate = true;
 
     this.audio.playPlaceStone(preview.stackLevel);
     this.trauma = Math.min(1, this.trauma + (preview.isStacking ? 0.22 : 0.14));
@@ -981,6 +989,7 @@ export class RuinsGameEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.timer.dispose();
     this.resizeObserver.disconnect();
 
     window.removeEventListener('keydown', this.handleKeyDown);

@@ -200,10 +200,10 @@ export function applyPainterlyToonStyle<T extends THREE.MeshStandardMaterial>(
         vec3 nWorld = normalize(vWorldNormalPainterly);
         float ndotl = dot(nWorld, uSunDir);
 
-        // Subtle procedural directional brushstroke noise (gouache painted grain)
-        float brushCoarse = pBrushNoise(vWorldPosPainterly * vec3(1.3, 2.2, 1.3));
-        float brushFine = pBrushNoise(vWorldPosPainterly * vec3(5.2, 8.5, 5.2) + vec3(brushCoarse * 0.6));
-        float brushDelta = (brushCoarse * 0.62 + brushFine * 0.38 - 0.5);
+        // Subtle procedural directional brushstroke noise (1-octave lattice + fast trig grain)
+        float brushCoarse = pBrushNoise(vWorldPosPainterly * vec3(1.4, 2.3, 1.4));
+        float brushFine = 0.5 + 0.5 * sin(vWorldPosPainterly.x * 6.2 + brushCoarse * 3.1) * cos(vWorldPosPainterly.z * 5.8);
+        float brushDelta = (brushCoarse * 0.65 + brushFine * 0.35 - 0.5);
 
         // 3 discrete Ghibli cel-shading bands (Shadow -> Warm Midtone -> Sunlit Highlight)
         float celNdotL = ndotl + brushDelta * 0.08;
@@ -743,12 +743,12 @@ export interface InstancedMeadowGrassOptions {
  * Dense wind-animated instanced grass blade carpet matching the painterly ground & tree foliage palette.
  */
 export function createInstancedMeadowGrass({
-  count = 4500,
+  count = 2000,
   areaSize = 46,
   center = new THREE.Vector3(0, -0.045, 0),
   isValidSpot = () => true,
 }: InstancedMeadowGrassOptions = {}): THREE.InstancedMesh {
-  const bladeGeo = new THREE.PlaneGeometry(0.11, 0.52, 1, 3);
+  const bladeGeo = new THREE.PlaneGeometry(0.13, 0.54, 1, 2);
   bladeGeo.translate(0, 0.26, 0);
   const pos = bladeGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -1046,11 +1046,9 @@ export function createWeatheredStoneMaterial({
         );
       }
 
-      // Two-octave sandstone pitting & weathering heightfield with mip attenuation
+      // Single-octave sandstone pitting & weathering heightfield for fast integrated-GPU shading
       float stoneHeight(vec3 p, float mipFade) {
-        float coarse = wNoise(p * 1.15) * 0.52;
-        float medium = wNoise(p * 3.8) * 0.20 * (0.35 + 0.65 * mipFade);
-        return coarse + medium;
+        return wNoise(p * 1.45) * (0.40 + 0.25 * mipFade);
       }
 
       // Perturb surface normal smoothly using screen-space derivatives without aliasing
@@ -1089,8 +1087,9 @@ export function createWeatheredStoneMaterial({
         vec3 dPosY = dFdy(vWorldPos);
         float mipFade = 1.0 - smoothstep(0.02, 0.12, length(dPosX) + length(dPosY));
 
-        float weather = wNoise(vWorldPos * 0.75);
-        float grain = mix(0.5, wNoise(vWorldPos * 4.5), 0.35 + 0.65 * mipFade);
+        float weather = wNoise(vWorldPos * 0.8);
+        float grain = 0.5 + 0.35 * sin(vWorldPos.x * 4.8 + weather * 2.5) * cos(vWorldPos.z * 4.4);
+        grain = mix(0.5, grain, 0.35 + 0.65 * mipFade);
         vec3 albedo = mix(uStoneMid, uStoneLight, smoothstep(0.24, 0.78, weather));
         albedo *= vInstColor;
         albedo *= (0.94 + grain * 0.11);
@@ -1202,8 +1201,8 @@ export function createStorybookWater({
       varying vec3 vWorldPos;
       varying vec3 vViewDir;
 
-      // Loop-free analytical caustic web pattern optimized for integrated GPUs
-      float voronoiCaustic(vec2 x, float time) {
+      // Fast scrolling sine-wave caustics (zero nested loops for integrated GPUs)
+      float sineCaustics(vec2 x, float time) {
         float waveA = sin(x.x * 2.25 + sin(x.y * 1.65 + time * 1.1) + time * 0.85);
         float waveB = cos(x.y * 2.35 + cos(x.x * 1.75 - time * 0.95) - time * 0.65);
         float ridge = abs(waveA + waveB);
@@ -1231,17 +1230,17 @@ export function createStorybookWater({
         float depthFactor = smoothstep(0.0, 2.8, edgeDist);
         vec3 waterCol = mix(uShallowColor, uDeepColor, depthFactor);
 
-        // 4. Layered scrolling Voronoi caustics
+        // 4. Layered scrolling sine-wave caustics
         vec2 uv1 = vWorldPos.xz * 0.65 + vec2(uTime * 0.08, uTime * 0.05);
         vec2 uv2 = vWorldPos.xz * 0.95 - vec2(uTime * 0.06, -uTime * 0.07);
-        float c1 = voronoiCaustic(uv1, uTime);
-        float c2 = voronoiCaustic(uv2, uTime * 0.8);
+        float c1 = sineCaustics(uv1, uTime);
+        float c2 = sineCaustics(uv2, uTime * 0.8);
         float caustics = clamp(c1 * 0.65 + c2 * 0.55, 0.0, 1.0);
         waterCol += uCausticColor * caustics * (0.28 + (1.0 - depthFactor) * 0.25);
 
         // 5. Animated shoreline & lily-pad foam rings
         float wave = sin(shoreDist * 9.0 - uTime * 2.6) * 0.5 + 0.5;
-        float noiseBreak = voronoiCaustic(vWorldPos.xz * 1.8, uTime * 1.4);
+        float noiseBreak = sineCaustics(vWorldPos.xz * 1.8, uTime * 1.4);
 
         float innerFoam = 1.0 - smoothstep(0.08, 0.26 + noiseBreak * 0.14, shoreDist);
         float rippleRing = smoothstep(0.55, 0.82, wave * (1.0 - smoothstep(0.2, 1.1, shoreDist)) * (0.5 + noiseBreak * 0.7));

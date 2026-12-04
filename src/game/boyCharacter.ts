@@ -169,6 +169,8 @@ export function createStylizedWhiteEyes(
     rightEye.scale.x = -1;
   }
 
+  leftEye.frustumCulled = false;
+  rightEye.frustumCulled = false;
   headGroup.add(leftEye, rightEye);
 
   return {
@@ -850,6 +852,14 @@ export function createBoyCharacter(): BoyCharacterRig {
   carryAnchor.position.set(0, 0.88, -0.66);
   root.add(carryAnchor);
 
+  bodyGroup.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.frustumCulled = false;
+      mesh.castShadow = false; // Dynamic boyShadow contact shadow tracks movement cleanly with cached sun shadow maps
+    }
+  });
+
   const leftArmPivot = leftArm.shoulderPivot;
   const rightArmPivot = rightArm.shoulderPivot;
   const leftElbowPivot = leftArm.elbowPivot;
@@ -930,7 +940,7 @@ export function createBoyCharacter(): BoyCharacterRig {
             mesh.visible = false;
             return;
           }
-          mesh.castShadow = true;
+          mesh.castShadow = false; // Dynamic boyShadow contact shadow tracks movement cleanly with cached sun shadow maps
           mesh.receiveShadow = true;
           // 1. Prevent parts of the head/hat from disappearing during animation
           mesh.frustumCulled = false;
