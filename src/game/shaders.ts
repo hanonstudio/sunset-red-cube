@@ -1046,12 +1046,11 @@ export function createWeatheredStoneMaterial({
         );
       }
 
-      // Multi-octave sandstone pitting & weathering heightfield with mip attenuation
+      // Two-octave sandstone pitting & weathering heightfield with mip attenuation
       float stoneHeight(vec3 p, float mipFade) {
-        float coarse = wNoise(p * 1.15) * 0.48;
-        float medium = wNoise(p * 3.4) * 0.22 * (0.35 + 0.65 * mipFade);
-        float pits = smoothstep(0.72, 0.88, wNoise(p * 10.5)) * -0.10 * mipFade;
-        return coarse + medium + pits;
+        float coarse = wNoise(p * 1.15) * 0.52;
+        float medium = wNoise(p * 3.8) * 0.20 * (0.35 + 0.65 * mipFade);
+        return coarse + medium;
       }
 
       // Perturb surface normal smoothly using screen-space derivatives without aliasing
@@ -1203,32 +1202,12 @@ export function createStorybookWater({
       varying vec3 vWorldPos;
       varying vec3 vViewDir;
 
-      vec2 wHash2(vec2 p) {
-        return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
-      }
-
+      // Loop-free analytical caustic web pattern optimized for integrated GPUs
       float voronoiCaustic(vec2 x, float time) {
-        vec2 n = floor(x);
-        vec2 f = fract(x);
-        float m1 = 8.0;
-        float m2 = 8.0;
-
-        for (int j = -1; j <= 1; j++) {
-          for (int i = -1; i <= 1; i++) {
-            vec2 g = vec2(float(i), float(j));
-            vec2 o = wHash2(n + g);
-            o = 0.5 + 0.45 * sin(time * 1.1 + 6.2831 * o);
-            vec2 r = g + o - f;
-            float d = dot(r, r);
-            if (d < m1) {
-              m2 = m1;
-              m1 = d;
-            } else if (d < m2) {
-              m2 = d;
-            }
-          }
-        }
-        return smoothstep(0.18, 0.02, sqrt(m2) - sqrt(m1));
+        float waveA = sin(x.x * 2.25 + sin(x.y * 1.65 + time * 1.1) + time * 0.85);
+        float waveB = cos(x.y * 2.35 + cos(x.x * 1.75 - time * 0.95) - time * 0.65);
+        float ridge = abs(waveA + waveB);
+        return smoothstep(0.46, 0.04, ridge);
       }
 
       void main() {

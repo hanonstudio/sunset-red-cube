@@ -900,7 +900,7 @@ export function createBoyCharacter(): BoyCharacterRig {
 
   const gltfLoader = new GLTFLoader();
   gltfLoader.load(
-    '/assets/models/boy_character.glb',
+    './assets/models/boy_character.glb',
     (gltf) => {
       if (disposed) {
         gltf.scene.traverse((obj) => {

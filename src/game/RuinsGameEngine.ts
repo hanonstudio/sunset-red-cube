@@ -7,6 +7,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { RuinsAudioEngine } from './audio';
 import { createBoyCharacter, type BoyCharacterRig } from './boyCharacter';
+import { createOudMusicianNpc, type OudMusicianNpc } from './oudMusician';
 import {
   createContactShadowSystem,
   StorybookPostShader,
@@ -27,6 +28,7 @@ import { createProceduralTextures, type ProceduralTextureSet } from './textures'
 import type { GamePhase, HudSnapshot, PlayerState, StoneEntity } from './types';
 import {
   createInitialStones,
+  OUD_MUSICIAN_SPOT,
   PLAYER_SPAWN,
   POND_ZONES,
   STONE_SIZE,
@@ -72,8 +74,10 @@ export class RuinsGameEngine {
   private textures: ProceduralTextureSet;
   private envAssets: RuinsSceneAssets;
   private boy: BoyCharacterRig;
+  private oudMusician: OudMusicianNpc;
   private contactShadowSystem: ContactShadowSystem;
   private boyShadow: AttachedContactShadow;
+  private oudShadow: AttachedContactShadow;
   private stoneShadows = new Map<string, AttachedContactShadow>();
   private audio: RuinsAudioEngine;
 
@@ -130,7 +134,7 @@ export class RuinsGameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -148,10 +152,14 @@ export class RuinsGameEngine {
     this.scene.background = new THREE.Color(0x90cdd9);
     this.scene.fog = new THREE.FogExp2(0x90cdd9, 0.0068);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.4;
-    pmrem.dispose();
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.4;
+      pmrem.dispose();
+    } catch (err) {
+      console.warn('PMREM environment fallback:', err);
+    }
 
     // High-Contrast Lighting: Cool Blue-Slate Ambient Shadow Fill + Warm Golden Directional Sun
     const ambientFill = new THREE.AmbientLight(0x3a5884, 0.18);
@@ -163,8 +171,8 @@ export class RuinsGameEngine {
     const sun = new THREE.DirectionalLight(0xffda86, 2.48);
     sun.position.set(28, 19, -5);
     sun.castShadow = !this.isSoftwareGl;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
+    sun.shadow.mapSize.width = 1024;
+    sun.shadow.mapSize.height = 1024;
     sun.shadow.camera.near = 2;
     sun.shadow.camera.far = 85;
     const d = 26;
@@ -183,8 +191,8 @@ export class RuinsGameEngine {
 
     this.camera = new THREE.PerspectiveCamera(56, width / height, 0.15, 220);
 
-    // Procedural Textures, Environment & Character
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    // Procedural Textures, Environment, Player & Sitting Syrian Oud Musician
+    this.textures = createProceduralTextures(Math.min(4, this.renderer.capabilities.getMaxAnisotropy()));
     this.stones = createInitialStones();
     this.envAssets = buildRuinsEnvironment(
       this.scene,
@@ -195,9 +203,16 @@ export class RuinsGameEngine {
     this.boy = createBoyCharacter();
     this.scene.add(this.boy.root);
 
+    this.oudMusician = createOudMusicianNpc();
+    this.oudMusician.root.position.set(OUD_MUSICIAN_SPOT.x, OUD_MUSICIAN_SPOT.y, OUD_MUSICIAN_SPOT.z);
+    this.oudMusician.root.rotation.y = OUD_MUSICIAN_SPOT.yaw;
+    this.scene.add(this.oudMusician.root);
+
     // Painterly cool slate-indigo contact shadows with height-based fade & Z-fighting offset
     this.contactShadowSystem = createContactShadowSystem(this.scene);
     this.boyShadow = this.contactShadowSystem.attachShadow(this.boy.root, { radius: 1.08 });
+    this.oudShadow = this.contactShadowSystem.attachShadow(this.oudMusician.root, { radius: 1.55 });
+    this.oudShadow.update(OUD_MUSICIAN_SPOT.y);
     for (const s of this.stones) {
       const vis = this.envAssets.stoneVisuals.get(s.id);
       if (vis) {
@@ -214,22 +229,27 @@ export class RuinsGameEngine {
     this.snapCameraForPhase();
 
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-      // Soft bloom on bright highlights + ACES Filmic output + warm-leaning color grading & subtle vignette (GPU)
-      const dpr = this.renderer.getPixelRatio();
-      this.composerTarget = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(width * dpr)),
-        Math.max(1, Math.floor(height * dpr)),
-        { type: THREE.HalfFloatType, samples: 4 },
-      );
-      this.composer = new EffectComposer(this.renderer, this.composerTarget);
-      this.composer.setPixelRatio(dpr);
-      this.composer.setSize(width, height);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.24, 0.55, 0.84);
-      this.composer.addPass(this.bloomPass);
-      this.composer.addPass(new OutputPass());
-      this.composer.addPass(new ShaderPass(StorybookPostShader));
+      try {
+        this.renderer.compile(this.scene, this.camera);
+        // Soft bloom on bright highlights + ACES Filmic output + warm-leaning color grading & subtle vignette (GPU)
+        const dpr = this.renderer.getPixelRatio();
+        this.composerTarget = new THREE.WebGLRenderTarget(
+          Math.max(1, Math.floor(width * dpr)),
+          Math.max(1, Math.floor(height * dpr)),
+          { type: THREE.HalfFloatType, samples: 0 },
+        );
+        this.composer = new EffectComposer(this.renderer, this.composerTarget);
+        this.composer.setPixelRatio(dpr);
+        this.composer.setSize(width, height);
+        this.composer.addPass(new RenderPass(this.scene, this.camera));
+        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.24, 0.55, 0.84);
+        this.composer.addPass(this.bloomPass);
+        this.composer.addPass(new OutputPass());
+        this.composer.addPass(new ShaderPass(StorybookPostShader));
+      } catch (err) {
+        console.warn('EffectComposer unavailable, falling back to standard renderer:', err);
+        this.disposeComposer();
+      }
     }
 
     // Bind events
@@ -243,12 +263,29 @@ export class RuinsGameEngine {
     this.scheduleNextTick();
   }
 
+  private disposeComposer(): void {
+    try {
+      this.composer?.dispose();
+      this.composerTarget?.dispose();
+    } catch {
+      // ignore cleanup errors on failed WebGL targets
+    }
+    this.composer = null;
+    this.composerTarget = null;
+    this.bloomPass = null;
+  }
+
   private renderFrame(): void {
     if (this.composer && !this.isSoftwareGl) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
+      try {
+        this.composer.render();
+        return;
+      } catch (err) {
+        console.warn('EffectComposer render failed, falling back to standard renderer:', err);
+        this.disposeComposer();
+      }
     }
+    this.renderer.render(this.scene, this.camera);
   }
 
   private createInitialPlayer(): PlayerState {
@@ -488,10 +525,17 @@ export class RuinsGameEngine {
     const height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
     if (this.composer) {
-      this.composer.setSize(width, height);
-      this.bloomPass?.resolution.set(width, height);
+      try {
+        this.composer.setPixelRatio(this.renderer.getPixelRatio());
+        this.composer.setSize(width, height);
+        this.bloomPass?.resolution.set(width, height);
+      } catch (err) {
+        console.warn('EffectComposer resize failed, falling back to standard renderer:', err);
+        this.disposeComposer();
+      }
     }
     this.renderFrame();
   }
@@ -541,6 +585,7 @@ export class RuinsGameEngine {
       this.elapsed += dt;
       this.updateTitleCamera(dt);
       this.syncVisuals(dt);
+      this.oudMusician.update(dt, this.elapsed);
       _playerVec.set(this.player.x, this.player.y, this.player.z);
       this.envAssets.update(dt, this.elapsed, _playerVec);
     } else if (this.phase === 'playing') {
@@ -554,6 +599,7 @@ export class RuinsGameEngine {
 
       this.updateGameplayCamera(dt);
       this.syncVisuals(dt);
+      this.oudMusician.update(dt, this.elapsed);
       _playerVec.set(this.player.x, this.player.y, this.player.z);
       this.envAssets.update(dt, this.elapsed, _playerVec);
 
@@ -562,6 +608,13 @@ export class RuinsGameEngine {
         this.player.z - WATERFALL_SOURCE.z,
       );
       this.audio.updateWaterfallProximity(wfDist);
+
+      const oudDist = Math.hypot(
+        this.player.x - OUD_MUSICIAN_SPOT.x,
+        this.player.z - OUD_MUSICIAN_SPOT.z,
+      );
+      this.audio.updateOudProximity(oudDist);
+
       this.pushHudSnapshot(false);
     }
 
@@ -941,15 +994,16 @@ export class RuinsGameEngine {
     window.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
 
-    this.composer?.dispose();
-    this.composerTarget?.dispose();
+    this.disposeComposer();
     for (const shadow of this.stoneShadows.values()) {
       shadow.dispose();
     }
     this.stoneShadows.clear();
     this.boyShadow.dispose();
+    this.oudShadow.dispose();
     this.contactShadowSystem.dispose();
     this.boy.dispose();
+    this.oudMusician.dispose();
     this.envAssets.dispose();
     this.textures.dispose();
     this.audio.dispose();

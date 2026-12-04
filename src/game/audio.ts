@@ -11,8 +11,10 @@ export class RuinsAudioEngine {
   private masterGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
   private waterfallGain: GainNode | null = null;
+  private oudGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private chimeTimer: number | null = null;
+  private oudPhraseIndex = 0;
   private muted = false;
   private paused = false;
   private started = false;
@@ -90,7 +92,7 @@ export class RuinsAudioEngine {
 
     // Gentle sunlit breeze bed
     this.ambientGain = this.ctx.createGain();
-    this.ambientGain.gain.value = 0.16;
+    this.ambientGain.gain.value = 0.14;
     const windSrc = this.ctx.createBufferSource();
     windSrc.buffer = this.noiseBuffer;
     windSrc.loop = true;
@@ -107,7 +109,7 @@ export class RuinsAudioEngine {
 
     // Waterfall rushing stream bed (volume updates with player distance)
     this.waterfallGain = this.ctx.createGain();
-    this.waterfallGain.gain.value = 0.14;
+    this.waterfallGain.gain.value = 0.12;
     const wfSrc = this.ctx.createBufferSource();
     wfSrc.buffer = this.noiseBuffer;
     wfSrc.loop = true;
@@ -121,47 +123,131 @@ export class RuinsAudioEngine {
     this.waterfallGain.connect(this.masterGain);
     wfSrc.start();
 
-    // Occasional soulful Syrian Oud Maqam notes and melodies
-    const scheduleNextOud = () => {
-      const delayMs = 3500 + Math.random() * 4000;
+    // Dedicated Syrian Oud proximity bus
+    this.oudGain = this.ctx.createGain();
+    this.oudGain.gain.value = 0.24;
+    this.oudGain.connect(this.masterGain);
+
+    // Expressive Syrian Oud Maqam Taqsim phrases played continuously with natural rests
+    const scheduleNextOud = (initial = false) => {
+      const delayMs = initial ? 450 : 2100 + Math.random() * 1900;
       this.chimeTimer = window.setTimeout(() => {
         if (this.started && !this.muted && !this.paused && this.ctx?.state === 'running') {
           this.playSyrianOudMelody();
         }
-        scheduleNextOud();
+        scheduleNextOud(false);
       }, delayMs);
     };
-    scheduleNextOud();
+    scheduleNextOud(true);
+  }
+
+  private pluckOudNote(when: number, freq: number, duration: number, level: number, glideFrom?: number): void {
+    if (!this.ctx || !this.oudGain) return;
+
+    // Double-course Syrian oud string synthesis (warm body filter + slight unison chorus)
+    const bodyFilter = this.ctx.createBiquadFilter();
+    bodyFilter.type = 'lowpass';
+    bodyFilter.frequency.setValueAtTime(Math.min(3400, freq * 6.5), when);
+    bodyFilter.frequency.exponentialRampToValueAtTime(Math.max(320, freq * 1.9), when + duration * 0.75);
+    bodyFilter.Q.value = 1.8;
+
+    const woodRes = this.ctx.createBiquadFilter();
+    woodRes.type = 'peaking';
+    woodRes.frequency.value = 285; // Oud bowl resonance
+    woodRes.Q.value = 2.1;
+    woodRes.gain.value = 4.5;
+
+    const noteGain = this.ctx.createGain();
+    noteGain.gain.setValueAtTime(0.0001, when);
+    noteGain.gain.linearRampToValueAtTime(level, when + 0.012);
+    noteGain.gain.exponentialRampToValueAtTime(level * 0.42, when + 0.16);
+    noteGain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
+
+    const oscA = this.ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    const oscB = this.ctx.createOscillator();
+    oscB.type = 'triangle';
+
+    const startFreq = glideFrom ?? freq;
+    oscA.frequency.setValueAtTime(startFreq, when);
+    oscB.frequency.setValueAtTime(startFreq * 1.0018, when);
+    if (glideFrom) {
+      oscA.frequency.exponentialRampToValueAtTime(freq, when + 0.075);
+      oscB.frequency.exponentialRampToValueAtTime(freq * 1.0018, when + 0.075);
+    }
+
+    const mixA = this.ctx.createGain();
+    mixA.gain.value = 0.42;
+    const mixB = this.ctx.createGain();
+    mixB.gain.value = 0.75;
+
+    oscA.connect(mixA);
+    oscB.connect(mixB);
+    mixA.connect(bodyFilter);
+    mixB.connect(bodyFilter);
+    bodyFilter.connect(woodRes);
+    woodRes.connect(noteGain);
+    noteGain.connect(this.oudGain);
+
+    oscA.start(when);
+    oscB.start(when);
+    oscA.stop(when + duration + 0.04);
+    oscB.stop(when + duration + 0.04);
   }
 
   private playSyrianOudMelody(): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.oudGain) return;
     const now = this.ctx.currentTime;
-    const maqamNotes = [146.83, 174.61, 196.00, 220.00, 233.08, 261.63, 293.66, 329.63, 349.23, 392.00];
-    const noteCount = 3 + Math.floor(Math.random() * 3);
-    let t = now;
 
-    for (let i = 0; i < noteCount; i++) {
-      const noteFreq = maqamNotes[Math.floor(Math.random() * maqamNotes.length)];
-      const dur = 0.28 + Math.random() * 0.45;
+    // Traditional Maqam Hijaz on D (D3=146.83, D4=293.66, Eb4=311.13, F#4=369.99, G4=392.00, A4=440.00, Bb4=466.16, C5=523.25)
+    // and Maqam Bayati on D (E-half-flat=320.2 Hz, F4=349.23 Hz)
+    const phrases: Array<Array<{ f: number; dt: number; dur: number; amp: number; glide?: number }>> = [
+      // Phrase 1: Warm Hijaz opening Taqsim with Karar bass pluck
+      [
+        { f: 146.83, dt: 0.0, dur: 1.45, amp: 0.24 },
+        { f: 293.66, dt: 0.14, dur: 0.72, amp: 0.26 },
+        { f: 369.99, dt: 0.56, dur: 0.65, amp: 0.23, glide: 311.13 },
+        { f: 392.00, dt: 1.02, dur: 0.58, amp: 0.24 },
+        { f: 369.99, dt: 1.38, dur: 0.46, amp: 0.20 },
+        { f: 311.13, dt: 1.72, dur: 0.55, amp: 0.22 },
+        { f: 293.66, dt: 2.15, dur: 1.25, amp: 0.26 },
+      ],
+      // Phrase 2: Upper Hijaz ascending ornament
+      [
+        { f: 196.00, dt: 0.0, dur: 1.1, amp: 0.18 },
+        { f: 392.00, dt: 0.10, dur: 0.48, amp: 0.24 },
+        { f: 440.00, dt: 0.46, dur: 0.52, amp: 0.25 },
+        { f: 466.16, dt: 0.86, dur: 0.42, amp: 0.22 },
+        { f: 440.00, dt: 1.18, dur: 0.65, amp: 0.24, glide: 466.16 },
+        { f: 392.00, dt: 1.68, dur: 0.46, amp: 0.21 },
+        { f: 369.99, dt: 2.02, dur: 0.85, amp: 0.23 },
+      ],
+      // Phrase 3: Soulful Syrian Bayati descending cadence (with E-half-flat ~320.2 Hz)
+      [
+        { f: 146.83, dt: 0.0, dur: 1.35, amp: 0.22 },
+        { f: 440.00, dt: 0.12, dur: 0.55, amp: 0.25 },
+        { f: 392.00, dt: 0.54, dur: 0.44, amp: 0.23 },
+        { f: 349.23, dt: 0.88, dur: 0.48, amp: 0.24 },
+        { f: 320.20, dt: 1.24, dur: 0.56, amp: 0.22, glide: 349.23 },
+        { f: 293.66, dt: 1.70, dur: 1.25, amp: 0.26 },
+      ],
+      // Phrase 4: Gentle rhythmic Aleppo Samai motif
+      [
+        { f: 293.66, dt: 0.0, dur: 0.42, amp: 0.24 },
+        { f: 311.13, dt: 0.30, dur: 0.34, amp: 0.20 },
+        { f: 369.99, dt: 0.56, dur: 0.55, amp: 0.25 },
+        { f: 392.00, dt: 0.98, dur: 0.38, amp: 0.22 },
+        { f: 311.13, dt: 1.28, dur: 0.42, amp: 0.20 },
+        { f: 293.66, dt: 1.62, dur: 0.95, amp: 0.25 },
+        { f: 220.00, dt: 2.15, dur: 1.15, amp: 0.19 },
+      ],
+    ];
 
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(noteFreq, t);
-      osc.frequency.exponentialRampToValueAtTime(noteFreq * 1.008, t + dur * 0.5);
-      osc.frequency.exponentialRampToValueAtTime(noteFreq, t + dur);
+    const phrase = phrases[this.oudPhraseIndex % phrases.length];
+    this.oudPhraseIndex += 1;
 
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.linearRampToValueAtTime(0.085, t + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + dur + 0.05);
-
-      t += dur + (Math.random() * 0.08 - 0.04);
+    for (const note of phrase) {
+      this.pluckOudNote(now + note.dt, note.f, note.dur, note.amp, note.glide);
     }
   }
 
@@ -170,6 +256,13 @@ export class RuinsAudioEngine {
     const clamped = Math.max(3, Math.min(34, distance));
     const level = 0.05 + 0.24 * Math.pow(1 - (clamped - 3) / 31, 1.5);
     this.waterfallGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.15);
+  }
+
+  public updateOudProximity(distance: number): void {
+    if (!this.ctx || !this.oudGain) return;
+    const clamped = Math.max(2.2, Math.min(28, distance));
+    const level = 0.09 + 0.42 * Math.pow(1 - (clamped - 2.2) / 25.8, 1.6);
+    this.oudGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.15);
   }
 
   private playAmbientBirdOrChime(): void {

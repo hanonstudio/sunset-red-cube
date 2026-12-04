@@ -86,7 +86,17 @@ export const WORLD_COLLIDERS: ColliderBox[] = [
   { id: 'tree-trunk-se', minX: 7.4, maxX: 8.6, minZ: 11.4, maxZ: 12.6, minY: -0.2, maxY: 4.0, kind: 'pillar' },
   { id: 'tree-trunk-sw', minX: -9.8, maxX: -8.6, minZ: 12.8, maxZ: 14.0, minY: -0.2, maxY: 4.0, kind: 'pillar' },
   { id: 'tree-trunk-ne', minX: 11.4, maxX: 12.5, minZ: -10.6, maxZ: -9.5, minY: -0.2, maxY: 4.0, kind: 'pillar' },
+
+  // Sitting Syrian Oud musician mossy boulder beside northeastern pond rim
+  { id: 'oud-boulder', minX: 5.55, maxX: 7.15, minZ: -5.05, maxZ: -3.45, minY: -0.2, maxY: 1.55, kind: 'pillar' },
 ];
+
+export const OUD_MUSICIAN_SPOT = {
+  x: 6.35,
+  y: 0,
+  z: -4.25,
+  yaw: -0.78, // Facing southwest toward the central reflecting pond and player
+};
 
 export function createInitialStones(): StoneEntity[] {
   const specs: Array<{ id: string; x: number; y: number; z: number; yaw: number }> = [
