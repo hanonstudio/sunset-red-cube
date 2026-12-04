@@ -1,0 +1,85 @@
+export type GamePhase = 'title' | 'playing' | 'paused';
+
+export type SurfaceType = 'grass' | 'stone' | 'water' | 'redstone';
+
+export interface ColliderBox {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  minY: number;
+  maxY: number;
+  kind: 'wall' | 'pillar' | 'cliff' | 'terrace' | 'step';
+  walkableTop?: boolean;
+}
+
+export interface PondZone {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  waterSurfaceY: number;
+  floorY: number;
+}
+
+export interface StoneEntity {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  discovered: boolean;
+  initialX: number;
+  initialY: number;
+  initialZ: number;
+}
+
+export interface PlacementPreview {
+  valid: boolean;
+  reason: 'ok' | 'too_high' | 'blocked' | 'out_of_bounds';
+  x: number;
+  y: number;
+  z: number;
+  isStacking: boolean;
+  stackLevel: number;
+  targetStoneId: string | null;
+}
+
+export interface InteractHint {
+  mode: 'none' | 'pickup' | 'place' | 'too_high' | 'blocked';
+  label: string;
+  sublabel?: string;
+}
+
+export interface HudSnapshot {
+  phase: GamePhase;
+  stonesFound: number;
+  totalStones: number;
+  tallestStack: number;
+  carryingStone: boolean;
+  standingOnStone: boolean;
+  cairnAchieved: boolean;
+  muted: boolean;
+  interactHint: InteractHint;
+}
+
+export interface PlayerState {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  grounded: boolean;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+  carriedStoneId: string | null;
+  standingOnStoneId: string | null;
+  walkDistance: number;
+  surface: SurfaceType;
+  squashY: number;
+  squashXZ: number;
+}

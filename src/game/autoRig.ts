@@ -1,0 +1,724 @@
+import * as THREE from 'three';
+
+export type BoyRigPartRegion =
+  | 'torso'
+  | 'shorts'
+  | 'head'
+  | 'cap'
+  | 'satchel'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftLeg'
+  | 'rightLeg';
+
+export interface BoneCapsuleSpec {
+  name: string;
+  parent: string | null;
+  localPosition: [number, number, number];
+  segmentStart: [number, number, number];
+  segmentEnd: [number, number, number];
+  radius: number;
+}
+
+/**
+ * Standard glTF 2.0 (+Z forward, +Y up, +X character-left) 21-bone humanoid + accessory rig
+ * tailored to the 1.42m stylized explorer boy proportions (~3.2 heads tall, taller boots & shorts,
+ * slender torso, and mid-thigh relaxed A-pose arms matching the turnaround reference).
+ */
+export const BOY_BONE_SPECS: readonly BoneCapsuleSpec[] = [
+  {
+    name: 'Hips',
+    parent: null,
+    localPosition: [0, 0.56, 0],
+    segmentStart: [0, 0.48, 0],
+    segmentEnd: [0, 0.62, 0],
+    radius: 0.19,
+  },
+  {
+    name: 'Spine',
+    parent: 'Hips',
+    localPosition: [0, 0.12, 0],
+    segmentStart: [0, 0.62, 0],
+    segmentEnd: [0, 0.76, 0],
+    radius: 0.18,
+  },
+  {
+    name: 'Chest',
+    parent: 'Spine',
+    localPosition: [0, 0.14, 0],
+    segmentStart: [0, 0.76, 0],
+    segmentEnd: [0, 0.93, 0],
+    radius: 0.18,
+  },
+  {
+    name: 'Neck',
+    parent: 'Chest',
+    localPosition: [0, 0.14, 0],
+    segmentStart: [0, 0.93, 0],
+    segmentEnd: [0, 1.02, 0],
+    radius: 0.085,
+  },
+  {
+    name: 'Head',
+    parent: 'Neck',
+    localPosition: [0, 0.17, 0],
+    segmentStart: [0, 1.03, 0],
+    segmentEnd: [0, 1.25, 0],
+    radius: 0.23,
+  },
+  {
+    name: 'Cap',
+    parent: 'Head',
+    localPosition: [0, 0.16, -0.01],
+    segmentStart: [0, 1.26, -0.01],
+    segmentEnd: [0, 1.44, -0.02],
+    radius: 0.25,
+  },
+  {
+    name: 'Satchel',
+    parent: 'Chest',
+    localPosition: [-0.20, -0.22, 0.035],
+    segmentStart: [-0.20, 0.60, 0.035],
+    segmentEnd: [-0.21, 0.44, 0.04],
+    radius: 0.13,
+  },
+  {
+    name: 'LeftShoulder',
+    parent: 'Chest',
+    localPosition: [0.08, 0.09, 0],
+    segmentStart: [0.07, 0.91, 0],
+    segmentEnd: [0.15, 0.90, 0],
+    radius: 0.085,
+  },
+  {
+    name: 'LeftUpperArm',
+    parent: 'LeftShoulder',
+    localPosition: [0.07, -0.01, 0],
+    segmentStart: [0.15, 0.90, 0],
+    segmentEnd: [0.275, 0.71, 0.015],
+    radius: 0.095,
+  },
+  {
+    name: 'LeftForearm',
+    parent: 'LeftUpperArm',
+    localPosition: [0.125, -0.19, 0.015],
+    segmentStart: [0.275, 0.71, 0.015],
+    segmentEnd: [0.38, 0.525, 0.035],
+    radius: 0.065,
+  },
+  {
+    name: 'LeftHand',
+    parent: 'LeftForearm',
+    localPosition: [0.105, -0.185, 0.02],
+    segmentStart: [0.38, 0.525, 0.035],
+    segmentEnd: [0.45, 0.43, 0.045],
+    radius: 0.065,
+  },
+  {
+    name: 'RightShoulder',
+    parent: 'Chest',
+    localPosition: [-0.08, 0.09, 0],
+    segmentStart: [-0.07, 0.91, 0],
+    segmentEnd: [-0.15, 0.90, 0],
+    radius: 0.085,
+  },
+  {
+    name: 'RightUpperArm',
+    parent: 'RightShoulder',
+    localPosition: [-0.07, -0.01, 0],
+    segmentStart: [-0.15, 0.90, 0],
+    segmentEnd: [-0.275, 0.71, 0.015],
+    radius: 0.095,
+  },
+  {
+    name: 'RightForearm',
+    parent: 'RightUpperArm',
+    localPosition: [-0.125, -0.19, 0.015],
+    segmentStart: [-0.275, 0.71, 0.015],
+    segmentEnd: [-0.38, 0.525, 0.035],
+    radius: 0.065,
+  },
+  {
+    name: 'RightHand',
+    parent: 'RightForearm',
+    localPosition: [-0.105, -0.185, 0.02],
+    segmentStart: [-0.38, 0.525, 0.035],
+    segmentEnd: [-0.45, 0.43, 0.045],
+    radius: 0.065,
+  },
+  {
+    name: 'LeftThigh',
+    parent: 'Hips',
+    localPosition: [0.095, -0.03, 0],
+    segmentStart: [0.095, 0.53, 0],
+    segmentEnd: [0.095, 0.34, 0],
+    radius: 0.12,
+  },
+  {
+    name: 'LeftShin',
+    parent: 'LeftThigh',
+    localPosition: [0, -0.19, 0],
+    segmentStart: [0.095, 0.34, 0],
+    segmentEnd: [0.095, 0.08, 0],
+    radius: 0.095,
+  },
+  {
+    name: 'LeftFoot',
+    parent: 'LeftShin',
+    localPosition: [0, -0.27, 0],
+    segmentStart: [0.095, 0.05, -0.03],
+    segmentEnd: [0.095, 0.04, 0.11],
+    radius: 0.105,
+  },
+  {
+    name: 'RightThigh',
+    parent: 'Hips',
+    localPosition: [-0.095, -0.03, 0],
+    segmentStart: [-0.095, 0.53, 0],
+    segmentEnd: [-0.095, 0.34, 0],
+    radius: 0.12,
+  },
+  {
+    name: 'RightShin',
+    parent: 'RightThigh',
+    localPosition: [0, -0.19, 0],
+    segmentStart: [-0.095, 0.34, 0],
+    segmentEnd: [-0.095, 0.08, 0],
+    radius: 0.095,
+  },
+  {
+    name: 'RightFoot',
+    parent: 'RightShin',
+    localPosition: [0, -0.27, 0],
+    segmentStart: [-0.095, 0.05, -0.03],
+    segmentEnd: [-0.095, 0.04, 0.11],
+    radius: 0.105,
+  },
+];
+
+const REGION_CANDIDATES: Record<BoyRigPartRegion, string[]> = {
+  torso: ['Hips', 'Spine', 'Chest', 'Neck', 'LeftShoulder', 'RightShoulder'],
+  shorts: ['Hips', 'LeftThigh', 'RightThigh'],
+  head: ['Neck', 'Head'],
+  cap: ['Cap'],
+  satchel: ['Satchel'],
+  leftArm: ['Chest', 'LeftShoulder', 'LeftUpperArm', 'LeftForearm', 'LeftHand'],
+  rightArm: ['Chest', 'RightShoulder', 'RightUpperArm', 'RightForearm', 'RightHand'],
+  leftLeg: ['Hips', 'LeftThigh', 'LeftShin', 'LeftFoot'],
+  rightLeg: ['Hips', 'RightThigh', 'RightShin', 'RightFoot'],
+};
+
+export interface BoySkeletonBuild {
+  rootBone: THREE.Bone;
+  bones: THREE.Bone[];
+  boneMap: Map<string, THREE.Bone>;
+  boneIndexMap: Map<string, number>;
+  skeleton: THREE.Skeleton;
+}
+
+export function createBoySkeleton(): BoySkeletonBuild {
+  const bones: THREE.Bone[] = [];
+  const boneMap = new Map<string, THREE.Bone>();
+  const boneIndexMap = new Map<string, number>();
+
+  BOY_BONE_SPECS.forEach((spec, idx) => {
+    const bone = new THREE.Bone();
+    bone.name = spec.name;
+    bone.position.set(...spec.localPosition);
+    bones.push(bone);
+    boneMap.set(spec.name, bone);
+    boneIndexMap.set(spec.name, idx);
+  });
+
+  BOY_BONE_SPECS.forEach((spec) => {
+    if (spec.parent) {
+      const parentBone = boneMap.get(spec.parent);
+      const childBone = boneMap.get(spec.name);
+      if (parentBone && childBone) {
+        parentBone.add(childBone);
+      }
+    }
+  });
+
+  const rootBone = bones[0];
+  rootBone.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
+  skeleton.calculateInverses();
+
+  return { rootBone, bones, boneMap, boneIndexMap, skeleton };
+}
+
+function pointToSegmentDistance(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  let t = 0;
+  if (lenSq > 1e-8) {
+    t = ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const cx = ax + abx * t;
+  const cy = ay + aby * t;
+  const cz = az + abz * t;
+  return Math.hypot(px - cx, py - cy, pz - cz);
+}
+
+/**
+ * Computes smooth, normalized 4-bone skinning weights per vertex using region-guarded
+ * capsule distances so limbs bend cleanly without cross-limb mesh tearing.
+ */
+export function computeCapsuleBoneWeights(
+  posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  boneIndexMap: Map<string, number>,
+  region: BoyRigPartRegion,
+): { skinIndices: Uint16Array; skinWeights: Float32Array } {
+  const count = posAttr.count;
+  const skinIndices = new Uint16Array(count * 4);
+  const skinWeights = new Float32Array(count * 4);
+
+  const candidateSpecs = REGION_CANDIDATES[region].map((name) => {
+    const spec = BOY_BONE_SPECS.find((s) => s.name === name)!;
+    const boneIdx = boneIndexMap.get(name)!;
+    return { spec, boneIdx };
+  });
+
+  // Fast path for rigid accessory meshes (cap, satchel)
+  if (candidateSpecs.length === 1) {
+    const singleIdx = candidateSpecs[0].boneIdx;
+    for (let i = 0; i < count; i++) {
+      skinIndices[i * 4] = singleIdx;
+      skinWeights[i * 4] = 1.0;
+    }
+    return { skinIndices, skinWeights };
+  }
+
+  const pairWeights: Array<{ idx: number; w: number }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const px = posAttr.getX(i);
+    const py = posAttr.getY(i);
+    const pz = posAttr.getZ(i);
+
+    pairWeights.length = 0;
+
+    if (region === 'shorts') {
+      // Split pant legs cleanly left vs right while blending smoothly into Hips at waistband
+      const hipsIdx = boneIndexMap.get('Hips')!;
+      const leftIdx = boneIndexMap.get('LeftThigh')!;
+      const rightIdx = boneIndexMap.get('RightThigh')!;
+      const thighWeight = THREE.MathUtils.smoothstep(0.57 - py, 0.0, 0.16);
+      const hipsWeight = 1.0 - thighWeight * 0.92;
+      const sideBlend = THREE.MathUtils.smoothstep(px, -0.032, 0.032); // 0 right, 1 left
+      pairWeights.push({ idx: hipsIdx, w: hipsWeight });
+      if (sideBlend > 0.001) pairWeights.push({ idx: leftIdx, w: thighWeight * sideBlend });
+      if (1 - sideBlend > 0.001) pairWeights.push({ idx: rightIdx, w: thighWeight * (1 - sideBlend) });
+    } else if (region === 'head') {
+      const neckIdx = boneIndexMap.get('Neck')!;
+      const headIdx = boneIndexMap.get('Head')!;
+      const headWeight = THREE.MathUtils.smoothstep(py, 0.96, 1.05);
+      pairWeights.push({ idx: headIdx, w: Math.max(0.02, headWeight) });
+      if (1 - headWeight > 0.001) pairWeights.push({ idx: neckIdx, w: 1 - headWeight });
+    } else {
+      for (const { spec, boneIdx } of candidateSpecs) {
+        const d = pointToSegmentDistance(
+          px,
+          py,
+          pz,
+          spec.segmentStart[0],
+          spec.segmentStart[1],
+          spec.segmentStart[2],
+          spec.segmentEnd[0],
+          spec.segmentEnd[1],
+          spec.segmentEnd[2],
+        );
+        const normD = d / Math.max(0.05, spec.radius);
+        // Inverse-quartic heat falloff gives crisp bone assignment with soft joint bends
+        const w = 1.0 / Math.pow(normD + 0.16, 4.2);
+        pairWeights.push({ idx: boneIdx, w });
+      }
+    }
+
+    pairWeights.sort((a, b) => b.w - a.w);
+    const top = pairWeights.slice(0, 4);
+    let sum = 0;
+    for (let k = 0; k < top.length; k++) sum += top[k].w;
+    if (sum <= 1e-8) sum = 1;
+
+    for (let k = 0; k < 4; k++) {
+      if (k < top.length) {
+        skinIndices[i * 4 + k] = top[k].idx;
+        skinWeights[i * 4 + k] = top[k].w / sum;
+      } else {
+        skinIndices[i * 4 + k] = 0;
+        skinWeights[i * 4 + k] = 0;
+      }
+    }
+  }
+
+  return { skinIndices, skinWeights };
+}
+
+export function autoRigGeometryToSkeleton(
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  skeletonBuild: BoySkeletonBuild,
+  region: BoyRigPartRegion,
+  meshName: string,
+): THREE.SkinnedMesh {
+  const posAttr = geometry.getAttribute('position');
+  const { skinIndices, skinWeights } = computeCapsuleBoneWeights(
+    posAttr,
+    skeletonBuild.boneIndexMap,
+    region,
+  );
+
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+  const skinnedMesh = new THREE.SkinnedMesh(geometry, material);
+  skinnedMesh.name = meshName;
+  skinnedMesh.castShadow = true;
+  skinnedMesh.receiveShadow = true;
+  skinnedMesh.bind(skeletonBuild.skeleton);
+  return skinnedMesh;
+}
+
+function eulerQuatArray(rx: number, ry: number, rz: number): [number, number, number, number] {
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ'));
+  return [q.x, q.y, q.z, q.w];
+}
+
+function makeQuatTrack(
+  boneName: string,
+  times: number[],
+  poses: Array<[number, number, number]>,
+): THREE.QuaternionKeyframeTrack {
+  const values: number[] = [];
+  for (const [rx, ry, rz] of poses) {
+    values.push(...eulerQuatArray(rx, ry, rz));
+  }
+  return new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values);
+}
+
+/**
+ * Generates clean looping AnimationClips (Idle, Walk, Run, Jump, Carry) bound to the 21-bone rig.
+ * Coordinate reminder (+Z forward, +Y up, +X left):
+ * - Negative X rotation on limbs swings forward (+Z)
+ * - Positive X rotation on knees/shins bends backward (-Z)
+ */
+export function buildBoyAnimationClips(): THREE.AnimationClip[] {
+  // 1. IDLE (2.4s calm breathing & relaxed A-pose matching turnaround reference)
+  const idleTimes = [0, 0.6, 1.2, 1.8, 2.4];
+  const idleClip = new THREE.AnimationClip('Idle', 2.4, [
+    new THREE.VectorKeyframeTrack('Hips.position', idleTimes, [
+      0, 0.56, 0,
+      0, 0.556, 0,
+      0, 0.564, 0,
+      0, 0.556, 0,
+      0, 0.56, 0,
+    ]),
+    makeQuatTrack('Spine', idleTimes, [
+      [0.01, 0, 0],
+      [0.02, 0.01, 0],
+      [0.01, 0, 0],
+      [0.02, -0.01, 0],
+      [0.01, 0, 0],
+    ]),
+    makeQuatTrack('Head', idleTimes, [
+      [0.01, 0, 0],
+      [-0.005, 0.025, 0],
+      [0.015, 0, 0],
+      [-0.005, -0.025, 0],
+      [0.01, 0, 0],
+    ]),
+    makeQuatTrack('LeftUpperArm', idleTimes, [
+      [-0.03, 0, -0.06],
+      [-0.02, 0, -0.08],
+      [-0.04, 0, -0.05],
+      [-0.02, 0, -0.08],
+      [-0.03, 0, -0.06],
+    ]),
+    makeQuatTrack('RightUpperArm', idleTimes, [
+      [-0.03, 0, 0.06],
+      [-0.02, 0, 0.08],
+      [-0.04, 0, 0.05],
+      [-0.02, 0, 0.08],
+      [-0.03, 0, 0.06],
+    ]),
+    makeQuatTrack('LeftForearm', idleTimes, [
+      [-0.08, -0.05, 0],
+      [-0.10, -0.05, 0],
+      [-0.08, -0.05, 0],
+      [-0.10, -0.05, 0],
+      [-0.08, -0.05, 0],
+    ]),
+    makeQuatTrack('RightForearm', idleTimes, [
+      [-0.08, 0.05, 0],
+      [-0.10, 0.05, 0],
+      [-0.08, 0.05, 0],
+      [-0.10, 0.05, 0],
+      [-0.08, 0.05, 0],
+    ]),
+  ]);
+
+  // 2. WALK (0.8s cheerful stride)
+  const walkTimes = [0, 0.2, 0.4, 0.6, 0.8];
+  const walkClip = new THREE.AnimationClip('Walk', 0.8, [
+    new THREE.VectorKeyframeTrack('Hips.position', walkTimes, [
+      0, 0.56, 0,
+      0, 0.585, 0,
+      0, 0.56, 0,
+      0, 0.585, 0,
+      0, 0.56, 0,
+    ]),
+    makeQuatTrack('Hips', walkTimes, [
+      [0.02, 0.05, 0.015],
+      [0.015, 0, 0],
+      [0.02, -0.05, -0.015],
+      [0.015, 0, 0],
+      [0.02, 0.05, 0.015],
+    ]),
+    makeQuatTrack('Spine', walkTimes, [
+      [0.03, 0, 0],
+      [0.02, 0, 0],
+      [0.03, 0, 0],
+      [0.02, 0, 0],
+      [0.03, 0, 0],
+    ]),
+    makeQuatTrack('Chest', walkTimes, [
+      [0.03, -0.06, 0],
+      [0.02, 0, 0],
+      [0.03, 0.06, 0],
+      [0.02, 0, 0],
+      [0.03, -0.06, 0],
+    ]),
+    makeQuatTrack('Head', walkTimes, [
+      [-0.02, 0, 0],
+      [0.0, 0, 0],
+      [-0.02, 0, 0],
+      [0.0, 0, 0],
+      [-0.02, 0, 0],
+    ]),
+    makeQuatTrack('LeftThigh', walkTimes, [
+      [-0.44, 0, 0],
+      [0.04, 0, 0],
+      [0.40, 0, 0],
+      [-0.12, 0, 0],
+      [-0.44, 0, 0],
+    ]),
+    makeQuatTrack('LeftShin', walkTimes, [
+      [0.14, 0, 0],
+      [0.06, 0, 0],
+      [0.24, 0, 0],
+      [0.48, 0, 0],
+      [0.14, 0, 0],
+    ]),
+    makeQuatTrack('RightThigh', walkTimes, [
+      [0.40, 0, 0],
+      [-0.12, 0, 0],
+      [-0.44, 0, 0],
+      [0.04, 0, 0],
+      [0.40, 0, 0],
+    ]),
+    makeQuatTrack('RightShin', walkTimes, [
+      [0.24, 0, 0],
+      [0.48, 0, 0],
+      [0.14, 0, 0],
+      [0.06, 0, 0],
+      [0.24, 0, 0],
+    ]),
+    makeQuatTrack('LeftUpperArm', walkTimes, [
+      [0.28, 0, -0.08],
+      [0, 0, -0.10],
+      [-0.34, 0, -0.08],
+      [0, 0, -0.10],
+      [0.28, 0, -0.08],
+    ]),
+    makeQuatTrack('LeftForearm', walkTimes, [
+      [-0.14, -0.06, 0],
+      [-0.20, -0.06, 0],
+      [-0.30, -0.06, 0],
+      [-0.20, -0.06, 0],
+      [-0.14, -0.06, 0],
+    ]),
+    makeQuatTrack('RightUpperArm', walkTimes, [
+      [-0.34, 0, 0.08],
+      [0, 0, 0.10],
+      [0.28, 0, 0.08],
+      [0, 0, 0.10],
+      [-0.34, 0, 0.08],
+    ]),
+    makeQuatTrack('RightForearm', walkTimes, [
+      [-0.30, 0.06, 0],
+      [-0.20, 0.06, 0],
+      [-0.14, 0.06, 0],
+      [-0.20, 0.06, 0],
+      [-0.30, 0.06, 0],
+    ]),
+  ]);
+
+  // 3. RUN (0.52s energetic playful run)
+  const runTimes = [0, 0.13, 0.26, 0.39, 0.52];
+  const runClip = new THREE.AnimationClip('Run', 0.52, [
+    new THREE.VectorKeyframeTrack('Hips.position', runTimes, [
+      0, 0.54, 0,
+      0, 0.59, 0,
+      0, 0.54, 0,
+      0, 0.59, 0,
+      0, 0.54, 0,
+    ]),
+    makeQuatTrack('Spine', runTimes, [
+      [0.08, 0.06, 0],
+      [0.06, 0, 0],
+      [0.08, -0.06, 0],
+      [0.06, 0, 0],
+      [0.08, 0.06, 0],
+    ]),
+    makeQuatTrack('Head', runTimes, [
+      [-0.04, 0, 0],
+      [-0.02, 0, 0],
+      [-0.04, 0, 0],
+      [-0.02, 0, 0],
+      [-0.04, 0, 0],
+    ]),
+    makeQuatTrack('LeftThigh', runTimes, [
+      [-0.68, 0, 0],
+      [0.10, 0, 0],
+      [0.58, 0, 0],
+      [-0.20, 0, 0],
+      [-0.68, 0, 0],
+    ]),
+    makeQuatTrack('LeftShin', runTimes, [
+      [0.24, 0, 0],
+      [0.14, 0, 0],
+      [0.48, 0, 0],
+      [0.78, 0, 0],
+      [0.24, 0, 0],
+    ]),
+    makeQuatTrack('RightThigh', runTimes, [
+      [0.58, 0, 0],
+      [-0.20, 0, 0],
+      [-0.68, 0, 0],
+      [0.10, 0, 0],
+      [0.58, 0, 0],
+    ]),
+    makeQuatTrack('RightShin', runTimes, [
+      [0.48, 0, 0],
+      [0.78, 0, 0],
+      [0.24, 0, 0],
+      [0.14, 0, 0],
+      [0.48, 0, 0],
+    ]),
+    makeQuatTrack('LeftUpperArm', runTimes, [
+      [0.48, 0, -0.08],
+      [0.02, 0, -0.10],
+      [-0.54, 0, -0.08],
+      [0.02, 0, -0.10],
+      [0.48, 0, -0.08],
+    ]),
+    makeQuatTrack('LeftForearm', runTimes, [
+      [-0.36, -0.12, 0],
+      [-0.44, -0.12, 0],
+      [-0.58, -0.12, 0],
+      [-0.44, -0.12, 0],
+      [-0.36, -0.12, 0],
+    ]),
+    makeQuatTrack('RightUpperArm', runTimes, [
+      [-0.54, 0, 0.08],
+      [0.02, 0, 0.10],
+      [0.48, 0, 0.08],
+      [0.02, 0, 0.10],
+      [-0.54, 0, 0.08],
+    ]),
+    makeQuatTrack('RightForearm', runTimes, [
+      [-0.58, 0.12, 0],
+      [-0.44, 0.12, 0],
+      [-0.36, 0.12, 0],
+      [-0.44, 0.12, 0],
+      [-0.58, 0.12, 0],
+    ]),
+  ]);
+
+  // 4. JUMP (0.8s mid-air tuck pose)
+  const jumpTimes = [0, 0.4, 0.8];
+  const jumpClip = new THREE.AnimationClip('Jump', 0.8, [
+    makeQuatTrack('Spine', jumpTimes, [
+      [0.06, 0, 0],
+      [0.03, 0, 0],
+      [0.06, 0, 0],
+    ]),
+    makeQuatTrack('Head', jumpTimes, [
+      [-0.03, 0, 0],
+      [-0.01, 0, 0],
+      [-0.03, 0, 0],
+    ]),
+    makeQuatTrack('LeftThigh', jumpTimes, [
+      [-0.50, 0, 0],
+      [-0.38, 0, 0],
+      [-0.50, 0, 0],
+    ]),
+    makeQuatTrack('LeftShin', jumpTimes, [
+      [0.68, 0, 0],
+      [0.52, 0, 0],
+      [0.68, 0, 0],
+    ]),
+    makeQuatTrack('RightThigh', jumpTimes, [
+      [0.24, 0, 0],
+      [0.16, 0, 0],
+      [0.24, 0, 0],
+    ]),
+    makeQuatTrack('RightShin', jumpTimes, [
+      [0.38, 0, 0],
+      [0.28, 0, 0],
+      [0.38, 0, 0],
+    ]),
+    makeQuatTrack('LeftUpperArm', jumpTimes, [
+      [-0.50, 0, 0.14],
+      [-0.60, 0, 0.18],
+      [-0.50, 0, 0.14],
+    ]),
+    makeQuatTrack('RightUpperArm', jumpTimes, [
+      [-0.50, 0, -0.14],
+      [-0.60, 0, -0.18],
+      [-0.50, 0, -0.14],
+    ]),
+  ]);
+
+  // 5. CARRY (0.8s upper-body cradling pose for holding red cube stone in front of chest)
+  const carryTimes = [0, 0.4, 0.8];
+  const carryClip = new THREE.AnimationClip('Carry', 0.8, [
+    makeQuatTrack('LeftUpperArm', carryTimes, [
+      [-0.98, -0.34, 0.24],
+      [-0.96, -0.34, 0.24],
+      [-0.98, -0.34, 0.24],
+    ]),
+    makeQuatTrack('LeftForearm', carryTimes, [
+      [-0.22, -0.08, 0],
+      [-0.24, -0.08, 0],
+      [-0.22, -0.08, 0],
+    ]),
+    makeQuatTrack('RightUpperArm', carryTimes, [
+      [-0.98, 0.34, -0.24],
+      [-0.96, 0.34, -0.24],
+      [-0.98, 0.34, -0.24],
+    ]),
+    makeQuatTrack('RightForearm', carryTimes, [
+      [-0.22, 0.08, 0],
+      [-0.24, 0.08, 0],
+      [-0.22, 0.08, 0],
+    ]),
+  ]);
+
+  return [idleClip, walkClip, runClip, jumpClip, carryClip];
+}

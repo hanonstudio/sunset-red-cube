@@ -1,0 +1,6 @@
+{
+  "name": "Sunlit Ruins — The Red Stone Sanctuary",
+  "description": "A cozy 3D third-person exploration and stone-stacking game set in sunlit mossy ruins with waterfalls and tranquil pools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
