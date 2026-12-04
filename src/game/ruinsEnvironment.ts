@@ -550,6 +550,7 @@ export function buildRuinsEnvironment(
   groundGeo.computeVertexNormals();
   const groundMesh = new THREE.Mesh(groundGeo, painterlyGroundMat);
   groundMesh.receiveShadow = true;
+  groundMesh.frustumCulled = false;
   scene.add(groundMesh);
 
   // Distant valley sunlit lake visible through the viaduct arches (Ref 4!)
@@ -563,6 +564,7 @@ export function buildRuinsEnvironment(
   const distantBay = new THREE.Mesh(track(new THREE.PlaneGeometry(145, 70)), bayMat);
   distantBay.rotation.x = -Math.PI / 2;
   distantBay.position.set(0, -1.6, -55);
+  distantBay.frustumCulled = false;
   scene.add(distantBay);
 
   // Soft Directional Ground Cast-Shadow Decals under major piers, pillars & trees
@@ -610,12 +612,14 @@ export function buildRuinsEnvironment(
   southCourtyardBed.rotation.x = -Math.PI / 2;
   southCourtyardBed.position.set(0, -0.042, 8.0);
   southCourtyardBed.receiveShadow = true;
+  southCourtyardBed.frustumCulled = false;
   scene.add(southCourtyardBed);
 
   const northWalkBed = new THREE.Mesh(track(new THREE.PlaneGeometry(9.2, 5.2)), mortarMat);
   northWalkBed.rotation.x = -Math.PI / 2;
   northWalkBed.position.set(0, -0.042, -9.2);
   northWalkBed.receiveShadow = true;
+  northWalkBed.frustumCulled = false;
   scene.add(northWalkBed);
 
   const eastWalkBed = new THREE.Mesh(track(new THREE.PlaneGeometry(3.8, 8.6)), mortarMat);
@@ -786,6 +790,7 @@ export function buildRuinsEnvironment(
       block.position.set(cx, cy, cz);
       block.castShadow = true;
       block.receiveShadow = true;
+      block.frustumCulled = false;
       scene.add(block);
       cameraObstructionMeshes.push(block);
 
@@ -796,6 +801,7 @@ export function buildRuinsEnvironment(
             weatheredStoneMat,
           );
           curb.position.set(cx, col.maxY + 0.04, sideZ);
+          curb.frustumCulled = false;
           scene.add(curb);
         }
       }
@@ -812,6 +818,7 @@ export function buildRuinsEnvironment(
         );
         mossPad.position.set(cx, col.maxY - 0.015, cz);
         mossPad.receiveShadow = true;
+        mossPad.frustumCulled = false;
         scene.add(mossPad);
 
         for (let m = 0; m < 4; m++) {
@@ -1011,7 +1018,13 @@ export function buildRuinsEnvironment(
     mossMound.rotation.y = mz * 0.4;
     cliffGroup.add(mossMound);
   }
+  cliffGroup.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      obj.frustumCulled = false;
+    }
+  });
   scene.add(cliffGroup);
+  cameraObstructionMeshes.push(wfLeftWall, wfRightWall, wfArch);
 
   // Wide Two-Layer Frothy Waterfall Cascade
   const wfOuterMat = track(
@@ -1212,7 +1225,7 @@ export function buildRuinsEnvironment(
       cap.castShadow = true;
 
       group.add(plinth, pier, midBand, cap);
-      cameraObstructionMeshes.push(pier);
+      cameraObstructionMeshes.push(plinth, pier, cap);
     });
 
     const { geo: archGeo, radius, springY } = createStoneArchGeometry(span, archWallH, thickness, archWallH);
@@ -1242,6 +1255,7 @@ export function buildRuinsEnvironment(
     cornice.position.set(0, height, 0);
     cornice.castShadow = true;
     group.add(cornice);
+    cameraObstructionMeshes.push(cornice);
 
     for (let m = 0; m < 4; m++) {
       const mp = new THREE.Mesh(mossCushionGeo, mossMat);
@@ -1305,6 +1319,11 @@ export function buildRuinsEnvironment(
     addVineStrip(group, span * 0.04, pierH + springY + radius * 0.92, tOff * 0.35, height * 0.22, -0.35);
     addVineStrip(group, span * 0.25, height * 0.95, tOff * 0.88, height * 0.25, 0.1);
 
+    group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.frustumCulled = false;
+      }
+    });
     scene.add(group);
     return group;
   };
@@ -1335,7 +1354,11 @@ export function buildRuinsEnvironment(
   );
   utCornice.position.set(0, 6.85, 0);
   upperTier.add(utCornice);
+  upperTier.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
+  });
   scene.add(upperTier);
+  cameraObstructionMeshes.push(upperTier);
 
   // Ruined Multi-Tiered Watchtower on East Viaduct End (matching Ref 4)
   const towerGroup = new THREE.Group();
@@ -1381,8 +1404,11 @@ export function buildRuinsEnvironment(
   twMoss.position.set(-0.4, 14.4, 0.4);
   twMoss.scale.set(0.95, 0.45, 0.85);
   towerGroup.add(twPlinth, twLower, twMidBand, twUpper, alcove, alcoveLower, merlon1, merlon2, twMoss);
+  towerGroup.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
+  });
   scene.add(towerGroup);
-  cameraObstructionMeshes.push(twLower, twUpper);
+  cameraObstructionMeshes.push(twPlinth, twLower, twUpper);
 
   // Western Colonnade Arches, Eastern Terrace Back Arch, Southern Garden Entrance
   buildCompositeArchway(-13.3, 5.5, Math.PI / 2, 6.4, 6.8, 1.5, false);
@@ -1417,8 +1443,11 @@ export function buildRuinsEnvironment(
   pMossCap.position.set(-0.06, 3.52, 0.05);
   pMossCap.scale.set(1.12, 0.45, 1.02);
   brokenPillarGroup.add(pPlinth, pBaseMolding, pShaft, pBrokenTop, pMossCap);
+  brokenPillarGroup.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
+  });
   scene.add(brokenPillarGroup);
-  cameraObstructionMeshes.push(pShaft);
+  cameraObstructionMeshes.push(pPlinth, pShaft);
 
   // Fallen weathered architectural stone ruins & moss pedestals nestled along the courtyard (Ref 4 & 5)
   const fallenBlockGeo = track(createChamferedBlockGeometry(1.25, 0.42, 0.68, 0.14, 0.04));
@@ -1462,6 +1491,7 @@ export function buildRuinsEnvironment(
     const ridge = new THREE.Mesh(light ? ridgeFarGeo : ridgeNearGeo, mountainVertexMat);
     ridge.position.set(rx, -4.0, rz);
     ridge.scale.set(sx, ryScale / 28, sz);
+    ridge.frustumCulled = false;
     scene.add(ridge);
   }
 
@@ -1472,11 +1502,13 @@ export function buildRuinsEnvironment(
   for (let dx = -21.6; dx <= 21.6; dx += 10.8) {
     const distPier = new THREE.Mesh(distPierGeo, distantRuinMat);
     distPier.position.set(dx, 2.6, -46);
+    distPier.frustumCulled = false;
     scene.add(distPier);
   }
   for (let ax = -16.2; ax <= 16.2; ax += 10.8) {
     const distArch = new THREE.Mesh(distArchInfo.geo, distantRuinMat);
     distArch.position.set(ax, 10.6, -46);
+    distArch.frustumCulled = false;
     scene.add(distArch);
   }
 

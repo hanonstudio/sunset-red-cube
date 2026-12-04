@@ -1,16 +1,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { RuinsAudioEngine } from './audio';
 import { createBoyCharacter, type BoyCharacterRig } from './boyCharacter';
 import { createOudMusicianNpc, type OudMusicianNpc } from './oudMusician';
 import {
   createContactShadowSystem,
-  StorybookPostShader,
   type AttachedContactShadow,
   type ContactShadowSystem,
 } from './shaders';
@@ -37,6 +31,7 @@ import {
 } from './worldLayout';
 
 const _camTarget = new THREE.Vector3();
+const _camHeadOrigin = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
 const _camRayDir = new THREE.Vector3();
 const _playerVec = new THREE.Vector3();
@@ -65,11 +60,9 @@ export class RuinsGameEngine {
   private onStateChange: (phase: GamePhase) => void;
 
   private isSoftwareGl: boolean;
+  private contextLost = false;
   private renderer: THREE.WebGLRenderer;
   private sunLight: THREE.DirectionalLight;
-  private composer: EffectComposer | null = null;
-  private composerTarget: THREE.WebGLRenderTarget | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextureSet;
@@ -128,10 +121,11 @@ export class RuinsGameEngine {
     this.audio = new RuinsAudioEngine();
     this.timer.connect(document);
 
-    // Renderer configured cleanly per GPU vs Software-WebGL path
+    // Renderer configured for clean single-pass forward rendering with ACESFilmicToneMapping
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: true,
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -234,24 +228,8 @@ export class RuinsGameEngine {
     if (!this.isSoftwareGl) {
       try {
         this.renderer.compile(this.scene, this.camera);
-        // Soft bloom on bright highlights + ACES Filmic output + warm-leaning color grading & subtle vignette (GPU)
-        const dpr = this.renderer.getPixelRatio();
-        this.composerTarget = new THREE.WebGLRenderTarget(
-          Math.max(1, Math.floor(width * dpr)),
-          Math.max(1, Math.floor(height * dpr)),
-          { type: THREE.HalfFloatType, samples: 0 },
-        );
-        this.composer = new EffectComposer(this.renderer, this.composerTarget);
-        this.composer.setPixelRatio(dpr);
-        this.composer.setSize(width, height);
-        this.composer.addPass(new RenderPass(this.scene, this.camera));
-        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.24, 0.55, 0.84);
-        this.composer.addPass(this.bloomPass);
-        this.composer.addPass(new OutputPass());
-        this.composer.addPass(new ShaderPass(StorybookPostShader));
       } catch (err) {
-        console.warn('EffectComposer unavailable, falling back to standard renderer:', err);
-        this.disposeComposer();
+        console.warn('Shader pre-compile warning:', err);
       }
     }
 
@@ -266,28 +244,8 @@ export class RuinsGameEngine {
     this.scheduleNextTick();
   }
 
-  private disposeComposer(): void {
-    try {
-      this.composer?.dispose();
-      this.composerTarget?.dispose();
-    } catch {
-      // ignore cleanup errors on failed WebGL targets
-    }
-    this.composer = null;
-    this.composerTarget = null;
-    this.bloomPass = null;
-  }
-
   private renderFrame(): void {
-    if (this.composer && !this.isSoftwareGl) {
-      try {
-        this.composer.render();
-        return;
-      } catch (err) {
-        console.warn('EffectComposer render failed, falling back to standard renderer:', err);
-        this.disposeComposer();
-      }
-    }
+    if (this.contextLost) return;
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -513,6 +471,16 @@ export class RuinsGameEngine {
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
+    this.contextLost = true;
+    this.keysHeld.clear();
+    this.draggingCamera = false;
+  };
+
+  private handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.sunLight.shadow.needsUpdate = true;
+    this.timer.reset();
+    this.renderFrame();
   };
 
   private bindEvents(): void {
@@ -526,6 +494,7 @@ export class RuinsGameEngine {
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
+    dom.addEventListener('webglcontextrestored', this.handleContextRestored);
   }
 
   private handleResize(): void {
@@ -535,16 +504,6 @@ export class RuinsGameEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(width, height);
-    if (this.composer) {
-      try {
-        this.composer.setPixelRatio(this.renderer.getPixelRatio());
-        this.composer.setSize(width, height);
-        this.bloomPass?.resolution.set(width, height);
-      } catch (err) {
-        console.warn('EffectComposer resize failed, falling back to standard renderer:', err);
-        this.disposeComposer();
-      }
-    }
     this.renderFrame();
   }
 
@@ -811,23 +770,26 @@ export class RuinsGameEngine {
     const vertHeight = Math.sin(effectivePitch) * this.cameraDistance + 1.08;
 
     _camTarget.set(this.player.x, this.player.y + this.camLookOffsetY, this.player.z);
+    _camHeadOrigin.set(this.player.x, this.player.y + 1.22, this.player.z);
     _camDesired.set(
       this.player.x + Math.sin(this.cameraYaw) * horizDist,
-      this.player.y + vertHeight,
+      Math.max(this.player.y + 0.55, this.player.y + vertHeight),
       this.player.z + Math.cos(this.cameraYaw) * horizDist,
     );
 
-    // Wall pull-in raycast so arches or cliffs never block the view of the boy
-    _camRayDir.subVectors(_camDesired, _camTarget);
+    // Wall pull-in raycast from the boy's head to the desired camera position
+    _camRayDir.subVectors(_camDesired, _camHeadOrigin);
     const desiredLen = _camRayDir.length();
     if (desiredLen > 0.01) {
       _camRayDir.divideScalar(desiredLen);
-      _raycaster.set(_camTarget, _camRayDir);
+      _raycaster.set(_camHeadOrigin, _camRayDir);
+      _raycaster.near = 0.05;
       _raycaster.far = desiredLen;
-      const hits = _raycaster.intersectObjects(this.envAssets.environmentCollidersForCamera, false);
+      const hits = _raycaster.intersectObjects(this.envAssets.environmentCollidersForCamera, true);
       if (hits.length > 0 && hits[0].distance < desiredLen) {
-        const pullDist = Math.max(1.8, hits[0].distance - 0.35);
-        _camDesired.copy(_camTarget).addScaledVector(_camRayDir, pullDist);
+        const pullDist = Math.max(1.35, hits[0].distance - 0.35);
+        _camDesired.copy(_camHeadOrigin).addScaledVector(_camRayDir, pullDist);
+        _camDesired.y = Math.max(this.player.y + 0.55, _camDesired.y);
       }
     }
 
@@ -1002,8 +964,8 @@ export class RuinsGameEngine {
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
-    this.disposeComposer();
     for (const shadow of this.stoneShadows.values()) {
       shadow.dispose();
     }
