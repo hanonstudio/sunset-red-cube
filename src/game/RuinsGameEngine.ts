@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RuinsAudioEngine } from './audio';
 import { createBoyCharacter, type BoyCharacterRig } from './boyCharacter';
+import { setupGestureControls, type GestureControlsHandle } from './gestureControls';
 import { createOudMusicianNpc, type OudMusicianNpc } from './oudMusician';
 import {
   createContactShadowSystem,
@@ -38,6 +39,7 @@ const _playerVec = new THREE.Vector3();
 const _stoneWorldPos = new THREE.Vector3();
 const _lookTargetPos = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
+const _tapNdc = new THREE.Vector2();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -82,6 +84,10 @@ export class RuinsGameEngine {
   private keysHeld = new Set<string>();
   private jumpJustPressed = false;
   private interactJustPressed = false;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private gestureControls: GestureControlsHandle | null = null;
+  private tapRaycastTargets: THREE.Object3D[] = [];
   private draggingCamera = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -235,6 +241,28 @@ export class RuinsGameEngine {
 
     // Bind events
     this.bindEvents();
+    this.gestureControls = setupGestureControls({
+      canvas: this.renderer.domElement,
+      isEnabled: () => this.phase === 'playing',
+      onMove: (moveX, moveY) => {
+        this.audio.ensureStarted();
+        this.touchMoveX = moveX;
+        this.touchMoveY = moveY;
+      },
+      onCameraLook: (dx, dy) => {
+        this.audio.ensureStarted();
+        this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0055);
+        this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.004, 0.14, 0.78);
+      },
+      onJump: () => {
+        this.audio.ensureStarted();
+        this.jumpJustPressed = true;
+      },
+      onTapWorld: (clientX, clientY) => {
+        this.audio.ensureStarted();
+        return this.handleTapWorld(clientX, clientY);
+      },
+    });
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -300,6 +328,9 @@ export class RuinsGameEngine {
     this.audio.ensureStarted();
     this.audio.setPaused(false);
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.gestureControls?.reset();
     this.jumpJustPressed = false;
     this.interactJustPressed = false;
     this.timer.reset();
@@ -318,6 +349,9 @@ export class RuinsGameEngine {
     if (this.phase !== 'playing') return;
     this.phase = 'paused';
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.gestureControls?.reset();
     this.audio.setPaused(true);
     this.onStateChange('paused');
     this.pushHudSnapshot(true);
@@ -327,6 +361,9 @@ export class RuinsGameEngine {
     if (this.phase !== 'paused') return;
     this.phase = 'playing';
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.gestureControls?.reset();
     this.timer.reset();
     this.audio.ensureStarted();
     this.audio.setPaused(false);
@@ -338,6 +375,9 @@ export class RuinsGameEngine {
     this.audio.ensureStarted();
     this.audio.setPaused(false);
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.gestureControls?.reset();
     this.jumpJustPressed = false;
     this.interactJustPressed = false;
     this.timer.reset();
@@ -442,12 +482,15 @@ export class RuinsGameEngine {
 
   private handleWindowBlur = (): void => {
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.gestureControls?.reset();
     this.draggingCamera = false;
     this.timer.reset();
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    if (this.phase !== 'playing') return;
+    if (e.pointerType === 'touch' || this.phase !== 'playing') return;
     this.audio.ensureStarted();
     this.draggingCamera = true;
     this.lastPointerX = e.clientX;
@@ -455,7 +498,7 @@ export class RuinsGameEngine {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (!this.draggingCamera || this.phase !== 'playing') return;
+    if (e.pointerType === 'touch' || !this.draggingCamera || this.phase !== 'playing') return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
@@ -465,7 +508,8 @@ export class RuinsGameEngine {
     this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.004, 0.14, 0.78);
   };
 
-  private handlePointerUp = (): void => {
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
     this.draggingCamera = false;
   };
 
@@ -473,6 +517,9 @@ export class RuinsGameEngine {
     e.preventDefault();
     this.contextLost = true;
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.gestureControls?.reset();
     this.draggingCamera = false;
   };
 
@@ -603,13 +650,21 @@ export class RuinsGameEngine {
   }
 
   private stepGameplay(dt: number): void {
-    // Gather continuous movement input (Arrow keys primary + optional WASD)
+    // Gather continuous movement input (Arrow keys primary + optional WASD + touch thumbstick)
     let rawRight = 0;
     let rawForward = 0;
     if (this.keysHeld.has('ArrowRight') || this.keysHeld.has('KeyD')) rawRight += 1;
     if (this.keysHeld.has('ArrowLeft') || this.keysHeld.has('KeyA')) rawRight -= 1;
     if (this.keysHeld.has('ArrowUp') || this.keysHeld.has('KeyW')) rawForward += 1;
     if (this.keysHeld.has('ArrowDown') || this.keysHeld.has('KeyS')) rawForward -= 1;
+
+    rawRight += this.touchMoveX;
+    rawForward -= this.touchMoveY;
+    const rawMag = Math.hypot(rawRight, rawForward);
+    if (rawMag > 1) {
+      rawRight /= rawMag;
+      rawForward /= rawMag;
+    }
 
     // Cozy subtle camera turn assist when strafing left/right so exploring feels effortless
     if (!this.draggingCamera && rawRight !== 0) {
@@ -671,6 +726,67 @@ export class RuinsGameEngine {
       this.interactJustPressed = false;
       this.handleInteract();
     }
+  }
+
+  private handleTapWorld(clientX: number, clientY: number): boolean {
+    if (this.phase !== 'playing') return false;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    _tapNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    _raycaster.near = 0;
+    _raycaster.far = Infinity;
+    _raycaster.setFromCamera(_tapNdc, this.camera);
+
+    this.tapRaycastTargets.length = 0;
+
+    if (this.player.carriedStoneId === null) {
+      for (const s of this.stones) {
+        const vis = this.envAssets.stoneVisuals.get(s.id);
+        if (vis) this.tapRaycastTargets.push(vis.cubeMesh);
+      }
+      const hits = _raycaster.intersectObjects(this.tapRaycastTargets, false);
+      if (hits.length === 0) return false;
+
+      const hitObj = hits[0].object;
+      let hitStoneId: string | null = null;
+      for (const [id, vis] of this.envAssets.stoneVisuals) {
+        if (vis.cubeMesh === hitObj) {
+          hitStoneId = id;
+          break;
+        }
+      }
+
+      const candidate = findPickupCandidate(this.player, this.stones);
+      if (candidate && hitStoneId === candidate.id) {
+        this.handleInteract();
+        return true;
+      }
+      return false;
+    }
+
+    if (this.envAssets.placementGhost.visible) {
+      this.tapRaycastTargets.push(this.envAssets.placementGhost);
+    }
+    for (const s of this.stones) {
+      if (s.id === this.player.carriedStoneId) continue;
+      const vis = this.envAssets.stoneVisuals.get(s.id);
+      if (vis) this.tapRaycastTargets.push(vis.cubeMesh);
+    }
+
+    const hits = _raycaster.intersectObjects(this.tapRaycastTargets, true);
+    if (hits.length === 0) return false;
+
+    const preview = computePlacementPreview(this.player, this.stones);
+    if (preview.valid) {
+      this.handleInteract();
+      return true;
+    }
+    return hits[0].object === this.envAssets.placementGhost || hits[0].object.parent === this.envAssets.placementGhost;
   }
 
   private handleInteract(): void {
@@ -965,6 +1081,9 @@ export class RuinsGameEngine {
     window.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
     dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
+
+    this.gestureControls?.destroy();
+    this.gestureControls = null;
 
     for (const shadow of this.stoneShadows.values()) {
       shadow.dispose();

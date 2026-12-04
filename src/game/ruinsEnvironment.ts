@@ -7,6 +7,7 @@ import {
   createPainterlyGroundMaterial,
   createPainterlyTreeCanopy,
   createStorybookWater,
+  createSunHazeShafts,
   createWeatheredStoneMaterial,
 } from './shaders';
 import type { ProceduralTextureSet } from './textures';
@@ -1512,33 +1513,8 @@ export function buildRuinsEnvironment(
     scene.add(distArch);
   }
 
-  // 10. Soft Diagonal Sunbeam Light Shafts
-  const sunbeamMat = track(
-    new THREE.MeshBasicMaterial({
-      map: textures.sunbeamMap,
-      color: 0xffe9a8,
-      transparent: true,
-      opacity: 0.13,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const sunbeamGeo = track(new THREE.PlaneGeometry(5.5, 22));
-  const beamSpots: Array<[number, number, number, number]> = [
-    [-4.8, 7.5, -13.5, 0.25],
-    [4.4, 7.5, -13.0, -0.15],
-    [-1.5, 6.8, -3.5, 0.1],
-    [7.2, 7.0, 2.0, -0.3],
-  ];
-  const sunbeams: THREE.Mesh[] = [];
-  for (const [bx, by, bz, ry] of beamSpots) {
-    const beam = new THREE.Mesh(sunbeamGeo, sunbeamMat);
-    beam.position.set(bx, by, bz);
-    beam.rotation.set(0.28, ry, 0.42);
-    scene.add(beam);
-    sunbeams.push(beam);
-  }
+  // 10. Soft Volumetric Sunbeam Light Shafts & Horizon Halo
+  const sunHazeShafts = track(createSunHazeShafts(scene, sunDirection));
 
   // 11. Sinuous Gnarled Trees with Painterly Wind-Fluttering Leaf-Card Canopies
   const sharedLeafTexture = track(createLeafClusterTexture());
@@ -2061,9 +2037,7 @@ export function buildRuinsEnvironment(
       mistPuffs[m].scale.setScalar(1 + Math.sin(elapsed * 2.3 + m * 0.8) * 0.08);
     }
 
-    for (let i = 0; i < sunbeams.length; i++) {
-      sunbeams[i].position.y = 7.1 + Math.sin(elapsed * 0.6 + i) * 0.15;
-    }
+    sunHazeShafts.update(elapsed);
 
     for (let i = 0; i < lilyPads.length; i++) {
       lilyPads[i].position.y = 0.032 + Math.sin(elapsed * 1.6 + i) * 0.006;

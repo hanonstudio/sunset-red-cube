@@ -1501,5 +1501,131 @@ export function createPainterlyBush({
   return bushGroup;
 }
 
+export interface SunHazeShaftsResult {
+  shafts: THREE.Group;
+  update: (elapsedTime: number) => void;
+  dispose: () => void;
+}
+
+/**
+ * Soft volumetric sunlight cones streaming down through the ruins courtyard arches
+ * paired with a warm additive horizon halo behind the distant aqueducts.
+ */
+export function createSunHazeShafts(
+  scene: THREE.Scene,
+  sunDirection: THREE.Vector3 = new THREE.Vector3(35, 55, 25).normalize(),
+): SunHazeShaftsResult {
+  const beamMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color('#ffe9b0') },
+      uTime: { value: 0 },
+      uOpacity: { value: 0.14 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vNormalView = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform float uOpacity;
+
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+
+      void main() {
+        float verticalFade = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.45, vUv.y);
+        vec3 viewDir = normalize(vViewPos);
+        float edgeFade = pow(abs(dot(normalize(vNormalView), viewDir)), 1.8);
+        float shimmer = 0.85 + 0.15 * sin(vUv.x * 18.84 + uTime * 0.7);
+        float alpha = verticalFade * edgeFade * shimmer * uOpacity;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+
+  const beamGeo = new THREE.CylinderGeometry(1.8, 4.5, 22, 20, 1, true);
+  const shafts = new THREE.Group();
+
+  const beamSpots = [
+    new THREE.Vector3(-3, 9, -4),
+    new THREE.Vector3(4, 10, -8),
+    new THREE.Vector3(0, 9, 3),
+  ];
+
+  const sunDirNorm = sunDirection.clone().normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const quat = new THREE.Quaternion().setFromUnitVectors(up, sunDirNorm);
+
+  beamSpots.forEach((pos, idx) => {
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.copy(pos);
+    beam.quaternion.copy(quat);
+    beam.scale.setScalar(0.85 + idx * 0.2);
+    beam.frustumCulled = false;
+    shafts.add(beam);
+  });
+
+  const sunGlowGeo = new THREE.PlaneGeometry(45, 45);
+  const sunGlowMat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color('#fff0c4') } },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        float d = length((vUv - 0.5) * 2.0);
+        float glow = pow(max(0.0, 1.0 - d), 3.0) * 0.35;
+        gl_FragColor = vec4(uColor, glow);
+      }
+    `,
+  });
+  const sunHalo = new THREE.Mesh(sunGlowGeo, sunGlowMat);
+  sunHalo.position.copy(sunDirNorm).multiplyScalar(65);
+  sunHalo.lookAt(0, 0, 0);
+  sunHalo.frustumCulled = false;
+  shafts.add(sunHalo);
+
+  scene.add(shafts);
+
+  return {
+    shafts,
+    update(elapsedTime: number) {
+      beamMat.uniforms.uTime.value = elapsedTime;
+    },
+    dispose() {
+      scene.remove(shafts);
+      beamGeo.dispose();
+      beamMat.dispose();
+      sunGlowGeo.dispose();
+      sunGlowMat.dispose();
+    },
+  };
+}
+
 
 
