@@ -40,6 +40,13 @@ const _stoneWorldPos = new THREE.Vector3();
 const _lookTargetPos = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _tapNdc = new THREE.Vector2();
+const _camRight = new THREE.Vector3();
+const _spatialOffset = new THREE.Vector3();
+const COURTYARD_TREE_SPOTS = [
+  { x: 8.0, z: 12.0 },
+  { x: -9.2, z: 13.4 },
+  { x: 12.0, z: -10.0 },
+];
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -76,6 +83,10 @@ export class RuinsGameEngine {
   private oudShadow: AttachedContactShadow;
   private stoneShadows = new Map<string, AttachedContactShadow>();
   private audio: RuinsAudioEngine;
+  private audioListener: THREE.AudioListener;
+  private playerAudioAnchor: THREE.Object3D;
+  private oudAudio: THREE.PositionalAudio;
+  private audioUnlocked = false;
 
   private phase: GamePhase = 'title';
   private stones: StoneEntity[] = [];
@@ -206,10 +217,50 @@ export class RuinsGameEngine {
     this.boy = createBoyCharacter();
     this.scene.add(this.boy.root);
 
+    // Attach single THREE.AudioListener to player root (at ear height, rotated to camera view)
+    this.audioListener = new THREE.AudioListener();
+    this.playerAudioAnchor = new THREE.Object3D();
+    this.playerAudioAnchor.position.set(0, 1.35, 0);
+    this.boy.root.add(this.playerAudioAnchor);
+    this.playerAudioAnchor.add(this.audioListener);
+
     this.oudMusician = createOudMusicianNpc();
     this.oudMusician.root.position.set(OUD_MUSICIAN_SPOT.x, OUD_MUSICIAN_SPOT.y, OUD_MUSICIAN_SPOT.z);
     this.oudMusician.root.rotation.y = OUD_MUSICIAN_SPOT.yaw;
     this.scene.add(this.oudMusician.root);
+
+    // True 3D PositionalAudio attached directly to the Oud Player NPC with gentle 2800 Hz low-pass filter
+    this.oudAudio = new THREE.PositionalAudio(this.audioListener);
+    this.oudAudio.position.set(0, 0.72, 0.25);
+    this.oudAudio.setRefDistance(2.5);
+    this.oudAudio.setMaxDistance(18);
+    this.oudAudio.setRolloffFactor(1.8);
+    this.oudAudio.setDistanceModel('linear');
+    this.oudAudio.setLoop(true);
+    this.oudAudio.setVolume(0.65);
+
+    const oudLowPass = this.oudAudio.context.createBiquadFilter();
+    oudLowPass.type = 'lowpass';
+    oudLowPass.frequency.value = 2800;
+    oudLowPass.Q.value = 0.7;
+    this.oudAudio.setFilter(oudLowPass);
+    this.oudMusician.root.add(this.oudAudio);
+
+    const oudLoader = new THREE.AudioLoader();
+    oudLoader.load(
+      './assets/aistudio/oud_alian_bf896a34.mp3',
+      (buffer) => {
+        if (this.disposed) return;
+        this.oudAudio.setBuffer(buffer);
+        if (this.audioUnlocked && !this.oudAudio.isPlaying) {
+          this.oudAudio.play();
+        }
+      },
+      undefined,
+      (err) => {
+        console.warn('Unable to load oud audio:', err);
+      },
+    );
 
     // Painterly cool slate-indigo contact shadows with height-based fade & Z-fighting offset
     this.contactShadowSystem = createContactShadowSystem(this.scene);
@@ -245,21 +296,21 @@ export class RuinsGameEngine {
       canvas: this.renderer.domElement,
       isEnabled: () => this.phase === 'playing',
       onMove: (moveX, moveY) => {
-        this.audio.ensureStarted();
+        this.unlockAudio();
         this.touchMoveX = moveX;
         this.touchMoveY = moveY;
       },
       onCameraLook: (dx, dy) => {
-        this.audio.ensureStarted();
+        this.unlockAudio();
         this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0055);
         this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.004, 0.14, 0.78);
       },
       onJump: () => {
-        this.audio.ensureStarted();
+        this.unlockAudio();
         this.jumpJustPressed = true;
       },
       onTapWorld: (clientX, clientY) => {
-        this.audio.ensureStarted();
+        this.unlockAudio();
         return this.handleTapWorld(clientX, clientY);
       },
     });
@@ -275,6 +326,24 @@ export class RuinsGameEngine {
   private renderFrame(): void {
     if (this.contextLost) return;
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private unlockAudio(): void {
+    this.audioUnlocked = true;
+    const ctx = this.audioListener.context;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    this.audio.ensureStarted(ctx, this.audioListener.getInput());
+    if (this.oudAudio.buffer && !this.oudAudio.isPlaying) {
+      this.oudAudio.play();
+    }
+    this.syncListenerMasterVolume();
+  }
+
+  private syncListenerMasterVolume(): void {
+    const active = !this.audio.isMuted() && this.phase === 'playing';
+    this.audioListener.setMasterVolume(active ? 1 : 0);
   }
 
   private createInitialPlayer(): PlayerState {
@@ -325,7 +394,7 @@ export class RuinsGameEngine {
   }
 
   public startGame(): void {
-    this.audio.ensureStarted();
+    this.unlockAudio();
     this.audio.setPaused(false);
     this.keysHeld.clear();
     this.touchMoveX = 0;
@@ -338,6 +407,7 @@ export class RuinsGameEngine {
     if (this.phase === 'title') {
       this.phase = 'playing';
       this.cameraYaw = 0;
+      this.syncListenerMasterVolume();
       this.onStateChange('playing');
       this.pushHudSnapshot(true);
     } else if (this.phase === 'paused') {
@@ -353,6 +423,7 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.gestureControls?.reset();
     this.audio.setPaused(true);
+    this.syncListenerMasterVolume();
     this.onStateChange('paused');
     this.pushHudSnapshot(true);
   }
@@ -365,14 +436,15 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.gestureControls?.reset();
     this.timer.reset();
-    this.audio.ensureStarted();
+    this.unlockAudio();
     this.audio.setPaused(false);
+    this.syncListenerMasterVolume();
     this.onStateChange('playing');
     this.pushHudSnapshot(true);
   }
 
   public restartGame(): void {
-    this.audio.ensureStarted();
+    this.unlockAudio();
     this.audio.setPaused(false);
     this.keysHeld.clear();
     this.touchMoveX = 0;
@@ -401,6 +473,7 @@ export class RuinsGameEngine {
     this.prevTallestStack = 1;
     this.cairnNotified = false;
     this.phase = 'playing';
+    this.syncListenerMasterVolume();
     this.snapCameraForPhase();
     this.onStateChange('playing');
     this.pushHudSnapshot(true);
@@ -410,6 +483,7 @@ export class RuinsGameEngine {
     this.restartGame();
     this.phase = 'title';
     this.audio.setPaused(true);
+    this.syncListenerMasterVolume();
     this.snapCameraForPhase();
     this.onStateChange('title');
     this.pushHudSnapshot(true);
@@ -417,6 +491,7 @@ export class RuinsGameEngine {
 
   public toggleMute(): boolean {
     const muted = this.audio.toggleMute();
+    this.syncListenerMasterVolume();
     this.pushHudSnapshot(true);
     return muted;
   }
@@ -462,7 +537,7 @@ export class RuinsGameEngine {
 
     if (this.phase !== 'playing') return;
 
-    this.audio.ensureStarted();
+    this.unlockAudio();
 
     if (!e.repeat) {
       if (code === 'Space') {
@@ -491,7 +566,7 @@ export class RuinsGameEngine {
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (e.pointerType === 'touch' || this.phase !== 'playing') return;
-    this.audio.ensureStarted();
+    this.unlockAudio();
     this.draggingCamera = true;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
@@ -615,17 +690,46 @@ export class RuinsGameEngine {
       _playerVec.set(this.player.x, this.player.y, this.player.z);
       this.envAssets.update(dt, this.elapsed, _playerVec);
 
-      const wfDist = Math.hypot(
+      // Distance from playable boy to closest pool edge across all ponds
+      let poolEdgeDist = Infinity;
+      for (const zone of POND_ZONES) {
+        const dx = Math.max(zone.minX - this.player.x, 0, this.player.x - zone.maxX);
+        const dz = Math.max(zone.minZ - this.player.z, 0, this.player.z - zone.maxZ);
+        const d = Math.hypot(dx, dz);
+        if (d < poolEdgeDist) poolEdgeDist = d;
+      }
+
+      _camRight.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+      const panFromWorld = (wx: number, wz: number): number => {
+        _spatialOffset.set(wx - this.camera.position.x, 0, wz - this.camera.position.z);
+        const len = _spatialOffset.length();
+        return len > 0.01 ? _spatialOffset.dot(_camRight) / len : 0;
+      };
+
+      const waterfallDist = Math.hypot(
         this.player.x - WATERFALL_SOURCE.x,
         this.player.z - WATERFALL_SOURCE.z,
       );
-      this.audio.updateWaterfallProximity(wfDist);
+      const waterfallPan = panFromWorld(WATERFALL_SOURCE.x, WATERFALL_SOURCE.z);
 
-      const oudDist = Math.hypot(
-        this.player.x - OUD_MUSICIAN_SPOT.x,
-        this.player.z - OUD_MUSICIAN_SPOT.z,
-      );
-      this.audio.updateOudProximity(oudDist);
+      let nearestTree = COURTYARD_TREE_SPOTS[0];
+      let treeDist = Infinity;
+      for (const tree of COURTYARD_TREE_SPOTS) {
+        const d = Math.hypot(this.player.x - tree.x, this.player.z - tree.z);
+        if (d < treeDist) {
+          treeDist = d;
+          nearestTree = tree;
+        }
+      }
+      const treePan = panFromWorld(nearestTree.x, nearestTree.z);
+
+      this.audio.updateEnvironmentProximities({
+        poolEdgeDist,
+        waterfallDist,
+        waterfallPan,
+        treeDist,
+        treePan,
+      });
 
       this.pushHudSnapshot(false);
     }
@@ -927,6 +1031,8 @@ export class RuinsGameEngine {
     // Update boy world transform & animation
     this.boy.root.position.set(this.player.x, this.player.y, this.player.z);
     this.boy.root.rotation.y = this.player.yaw;
+    // Keep Three.js AudioListener oriented to camera view so 3D speaker panning stays screen-accurate
+    this.playerAudioAnchor.rotation.y = this.cameraYaw - this.player.yaw;
 
     const safeDt = Math.max(0.001, dt);
     const yawDiff = normalizeAngle(this.player.yaw - this.prevPlayerYaw);
@@ -1092,6 +1198,18 @@ export class RuinsGameEngine {
     this.boyShadow.dispose();
     this.oudShadow.dispose();
     this.contactShadowSystem.dispose();
+    if (this.oudAudio.isPlaying) {
+      try {
+        this.oudAudio.stop();
+      } catch {
+        // already stopped
+      }
+    }
+    this.oudAudio.disconnect();
+    this.oudMusician.root.remove(this.oudAudio);
+    this.playerAudioAnchor.remove(this.audioListener);
+    this.boy.root.remove(this.playerAudioAnchor);
+
     this.boy.dispose();
     this.oudMusician.dispose();
     this.envAssets.dispose();

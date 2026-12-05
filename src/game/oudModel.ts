@@ -23,7 +23,7 @@ function createOudBowlTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.needsUpdate = true;
   return tex;
 }
@@ -58,9 +58,10 @@ function createSoundboardTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Handcrafted stylized Syrian Oud (+Y neck up, +Z soundboard forward)
- * matching the reference illustrations: ribbed pear-shaped bowl, spruce face,
- * carved soundhole rosette, dark pickguard, bridge, angled pegbox & 10 pegs.
+ * Slim, flat-backed modern Syrian Oud (+Y neck up, +Z spruce soundboard forward):
+ * - Flat-backed teardrop body (~0.08 units total thickness) so it rests cleanly on lap
+ * - Carved soundhole rosette, twin upper rosettes, dark raqma pickguard, bridge & 9 strings
+ * - Sleek neck & backward-bent pegbox (-Z away from strings) with 10 tuning pegs
  */
 export function createProceduralOudModel(): THREE.Group {
   const oudGroup = new THREE.Group();
@@ -111,102 +112,122 @@ export function createProceduralOudModel(): THREE.Group {
     toonOpts,
   );
 
-  // 1. Sculpted pear-shaped soundbox bowl (back half along -Z)
-  const bowlProfile: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, -0.22),
-    new THREE.Vector2(0.085, -0.205),
-    new THREE.Vector2(0.155, -0.15),
-    new THREE.Vector2(0.175, -0.06),
-    new THREE.Vector2(0.152, 0.05),
-    new THREE.Vector2(0.095, 0.14),
-    new THREE.Vector2(0.036, 0.21),
-    new THREE.Vector2(0.0, 0.22),
-  ];
-  const bowlGeo = new THREE.LatheGeometry(bowlProfile, 22, Math.PI, Math.PI);
-  bowlGeo.scale(1.02, 1.0, 0.92);
-  const bowl = new THREE.Mesh(bowlGeo, bowlMat);
-  bowl.castShadow = true;
-  bowl.receiveShadow = true;
-  oudGroup.add(bowl);
-
-  // 2. Pear-shaped spruce soundboard face (at Z = 0 facing +Z)
+  // Teardrop silhouette in XY
   const faceShape = new THREE.Shape();
-  faceShape.moveTo(0, -0.22);
-  faceShape.bezierCurveTo(0.145, -0.22, 0.178, -0.12, 0.174, -0.04);
-  faceShape.bezierCurveTo(0.168, 0.06, 0.095, 0.15, 0.036, 0.22);
-  faceShape.lineTo(-0.036, 0.22);
-  faceShape.bezierCurveTo(-0.095, 0.15, -0.168, 0.06, -0.174, -0.04);
-  faceShape.bezierCurveTo(-0.178, -0.12, -0.145, -0.22, 0, -0.22);
+  faceShape.moveTo(0, -0.21);
+  faceShape.bezierCurveTo(0.138, -0.21, 0.168, -0.115, 0.165, -0.04);
+  faceShape.bezierCurveTo(0.160, 0.055, 0.088, 0.135, 0.032, 0.195);
+  faceShape.lineTo(-0.032, 0.195);
+  faceShape.bezierCurveTo(-0.088, 0.135, -0.160, 0.055, -0.165, -0.04);
+  faceShape.bezierCurveTo(-0.168, -0.115, -0.138, -0.21, 0, -0.21);
 
-  const soundboardGeo = new THREE.ShapeGeometry(faceShape, 20);
+  // 1. Slim, completely flat-backed teardrop body (at scale 1.18 -> ~0.08 units thick)
+  const slimBodyGeo = new THREE.ExtrudeGeometry(faceShape, {
+    depth: 0.056,
+    bevelEnabled: false,
+    curveSegments: 24,
+  });
+  // Normalize UVs smoothly so walnut rib stripes run evenly across flat back & sides
+  const bPos = slimBodyGeo.attributes.position;
+  const bUv = slimBodyGeo.attributes.uv;
+  for (let i = 0; i < bPos.count; i++) {
+    bUv.setXY(i, (bPos.getX(i) + 0.18) * 3.0, (bPos.getY(i) + 0.22) * 2.4);
+  }
+  bUv.needsUpdate = true;
+
+  const slimBody = new THREE.Mesh(slimBodyGeo, bowlMat);
+  slimBody.position.set(0, 0, -0.062);
+  slimBody.castShadow = true;
+  slimBody.receiveShadow = true;
+  oudGroup.add(slimBody);
+
+  // Subtle maple edge binding rim framing the soundboard
+  const rimGeo = new THREE.ExtrudeGeometry(faceShape, {
+    depth: 0.008,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+    curveSegments: 24,
+  });
+  const rim = new THREE.Mesh(rimGeo, trimMat);
+  rim.position.set(0, 0, -0.008);
+  oudGroup.add(rim);
+
+  // 2. Flat spruce soundboard face at +Z (completely flush front face)
+  const soundboardGeo = new THREE.ShapeGeometry(faceShape, 24);
+  const sbPos = soundboardGeo.attributes.position;
+  const sbUv = soundboardGeo.attributes.uv;
+  for (let i = 0; i < sbPos.count; i++) {
+    sbUv.setXY(i, (sbPos.getX(i) + 0.17) * 2.9, (sbPos.getY(i) + 0.21) * 2.4);
+  }
+  sbUv.needsUpdate = true;
+
   const soundboard = new THREE.Mesh(soundboardGeo, spruceMat);
-  soundboard.position.set(0, 0, 0.002);
+  soundboard.position.set(0, 0, 0.004);
   soundboard.castShadow = true;
   soundboard.receiveShadow = true;
   oudGroup.add(soundboard);
 
-  // Edge binding rim around soundboard
-  const rimGeo = new THREE.ExtrudeGeometry(faceShape, {
-    depth: 0.012,
-    bevelEnabled: false,
-    curveSegments: 18,
-  });
-  const rim = new THREE.Mesh(rimGeo, trimMat);
-  rim.position.set(0, 0, -0.01);
-  oudGroup.add(rim);
-
-  // 3. Soundholes (main center rosette + upper accent ring) & dark teardrop pickguard (raqma)
-  const rosetteBg = new THREE.Mesh(new THREE.CircleGeometry(0.044, 20), darkWoodMat);
-  rosetteBg.position.set(0, 0.035, 0.004);
+  // 3. Soundholes (main center rosette + twin upper accent rosettes) & dark teardrop pickguard (raqma)
+  const rosetteBg = new THREE.Mesh(new THREE.CircleGeometry(0.042, 20), darkWoodMat);
+  rosetteBg.position.set(0, 0.028, 0.0052);
   oudGroup.add(rosetteBg);
 
-  const rosetteRing = new THREE.Mesh(new THREE.RingGeometry(0.036, 0.049, 20), trimMat);
-  rosetteRing.position.set(0, 0.035, 0.005);
+  const rosetteRing = new THREE.Mesh(new THREE.RingGeometry(0.034, 0.047, 20), trimMat);
+  rosetteRing.position.set(0, 0.028, 0.006);
   oudGroup.add(rosetteRing);
 
-  const innerFiligree = new THREE.Mesh(new THREE.RingGeometry(0.015, 0.023, 14), trimMat);
-  innerFiligree.position.set(0, 0.035, 0.0055);
+  const innerFiligree = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.022, 14), trimMat);
+  innerFiligree.position.set(0, 0.028, 0.0065);
   oudGroup.add(innerFiligree);
 
-  // Teardrop pickguard below main soundhole (matches reference photo!)
-  const guard = new THREE.Mesh(new THREE.CircleGeometry(0.046, 16), darkWoodMat);
+  for (const side of [-1, 1] as const) {
+    const smallHoleBg = new THREE.Mesh(new THREE.CircleGeometry(0.016, 14), darkWoodMat);
+    smallHoleBg.position.set(side * 0.052, 0.088, 0.0052);
+    oudGroup.add(smallHoleBg);
+
+    const smallHoleRing = new THREE.Mesh(new THREE.RingGeometry(0.013, 0.019, 14), trimMat);
+    smallHoleRing.position.set(side * 0.052, 0.088, 0.006);
+    oudGroup.add(smallHoleRing);
+  }
+
+  const guard = new THREE.Mesh(new THREE.CircleGeometry(0.044, 16), darkWoodMat);
   guard.scale.set(1.18, 0.85, 1);
-  guard.position.set(0.01, -0.055, 0.0045);
+  guard.position.set(0.008, -0.052, 0.0056);
   oudGroup.add(guard);
 
-  // Bridge / tailpiece near bottom of soundboard
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.016, 0.012), darkWoodMat);
-  bridge.position.set(0, -0.14, 0.006);
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.104, 0.015, 0.010), darkWoodMat);
+  bridge.position.set(0, -0.135, 0.0075);
   oudGroup.add(bridge);
 
-  // 4. Neck & Fretboard (unfretted dark ebony fingerboard extending up to y = 0.44)
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.034, 0.24, 12), bowlMat);
-  neck.scale.set(1.05, 1.0, 0.68);
-  neck.position.set(0, 0.32, -0.008);
-  neck.castShadow = true;
-  oudGroup.add(neck);
+  // 4. Sleek Flat-Backed Neck & Ebony Fingerboard (y = 0.195 .. 0.425)
+  const neckBack = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.235, 0.024), bowlMat);
+  neckBack.position.set(0, 0.308, -0.012);
+  neckBack.castShadow = true;
+  oudGroup.add(neckBack);
 
-  const fingerboard = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.24, 0.008), darkWoodMat);
-  fingerboard.position.set(0, 0.32, 0.004);
+  const fingerboard = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.235, 0.008), darkWoodMat);
+  fingerboard.position.set(0, 0.308, 0.003);
   oudGroup.add(fingerboard);
 
-  // 5. Angled Pegbox (bent back ~28 degrees like authentic Arabic/Syrian oud) + 10 tuning pegs
+  // 5. Pegbox bent cleanly BACKWARD (-Z) away from the strings + 10 tuning pegs
   const pegboxGroup = new THREE.Group();
-  pegboxGroup.position.set(0, 0.44, 0.0);
-  pegboxGroup.rotation.x = -0.52;
+  pegboxGroup.position.set(0, 0.422, -0.002);
+  pegboxGroup.rotation.x = -0.82; // Bends -47 deg cleanly backward (-Z) away from strings
   oudGroup.add(pegboxGroup);
 
-  const pegboxBody = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.145, 0.030), darkWoodMat);
-  pegboxBody.position.set(0, 0.068, -0.006);
+  const pegboxBody = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.135, 0.026), darkWoodMat);
+  pegboxBody.position.set(0, 0.064, -0.006);
   pegboxBody.castShadow = true;
   pegboxGroup.add(pegboxBody);
 
-  const pegShaftGeo = new THREE.CylinderGeometry(0.004, 0.004, 0.095, 6);
+  const pegShaftGeo = new THREE.CylinderGeometry(0.0038, 0.0038, 0.092, 6);
   pegShaftGeo.rotateZ(Math.PI * 0.5);
-  const pegKnobGeo = new THREE.SphereGeometry(0.010, 8, 6);
+  const pegKnobGeo = new THREE.SphereGeometry(0.0095, 8, 6);
 
   for (let p = 0; p < 5; p++) {
-    const py = 0.025 + p * 0.023;
+    const py = 0.022 + p * 0.022;
     const shaft = new THREE.Mesh(pegShaftGeo, darkWoodMat);
     shaft.position.set(0, py, -0.006);
     pegboxGroup.add(shaft);
@@ -214,20 +235,21 @@ export function createProceduralOudModel(): THREE.Group {
     for (const side of [-1, 1] as const) {
       const knob = new THREE.Mesh(pegKnobGeo, darkWoodMat);
       knob.scale.set(0.85, 1.25, 0.75);
-      knob.position.set(side * 0.052, py, -0.006);
+      knob.position.set(side * 0.050, py, -0.006);
       pegboxGroup.add(knob);
     }
   }
 
   // 6. Crisp Oud Strings fanning from bridge up to nut
   const stringMat = new THREE.MeshBasicMaterial({ color: 0xeee5cc });
-  const stringGeo = new THREE.CylinderGeometry(0.0011, 0.0011, 0.58, 4);
+  const stringGeo = new THREE.CylinderGeometry(0.0011, 0.0011, 0.555, 4);
   for (let s = -4; s <= 4; s++) {
     const str = new THREE.Mesh(stringGeo, stringMat);
-    str.position.set(s * 0.0052, 0.148, 0.011);
+    str.position.set(s * 0.005, 0.142, 0.011);
     oudGroup.add(str);
   }
 
-  oudGroup.scale.setScalar(1.32);
+  oudGroup.userData.textures = [bowlTex, spruceTex];
+  oudGroup.scale.setScalar(1.18);
   return oudGroup;
 }

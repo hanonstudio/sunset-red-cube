@@ -1,23 +1,36 @@
 import type { SurfaceType } from './types';
 
+export interface EnvironmentAudioSnapshot {
+  poolEdgeDist: number;
+  waterfallDist: number;
+  waterfallPan: number;
+  treeDist: number;
+  treePan: number;
+}
+
 /**
- * 100% procedural Web Audio soundscape & tactile sound effects.
- * - Gentle proximity-attenuated waterfall + morning breeze ambience
- * - Surface-aware footsteps (grass, stone, shallow water splash, red cube stone)
- * - Jump whoosh, landing thud, stone pickup chime, heavy stone stack clack, 3-stone cairn chord
+ * Web Audio soundscape & tactile sound effects running on the shared AudioContext:
+ * - Distance-attenuated pool water ambience (0.0 at 16+ units -> 0.22 at pool edge)
+ * - Distance-attenuated waterfall cascade, tree-canopy leaf rustle, and courtyard songbirds
+ * - Surface-aware footsteps, jump/land foley, and red stone placement chimes
  */
 export class RuinsAudioEngine {
   private ctx: AudioContext | null = null;
+  private ownsContext = true;
   private masterGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
+  private poolWaterGain: GainNode | null = null;
   private waterfallGain: GainNode | null = null;
-  private oudGain: GainNode | null = null;
+  private waterfallPanner: StereoPannerNode | null = null;
+  private foliageGain: GainNode | null = null;
+  private foliagePanner: StereoPannerNode | null = null;
+  private birdGain: GainNode | null = null;
+  private birdPanner: StereoPannerNode | null = null;
+  private birdTimer: number | null = null;
   private noiseBuffer: AudioBuffer | null = null;
-  private chimeTimer: number | null = null;
-  private oudPhraseIndex = 0;
   private muted = false;
   private paused = false;
-  private started = false;
+  private disposed = false;
 
   public isMuted(): boolean {
     return this.muted;
@@ -46,20 +59,26 @@ export class RuinsAudioEngine {
     this.masterGain.gain.setTargetAtTime(target, now, 0.06);
   }
 
-  public ensureStarted(): void {
+  public ensureStarted(sharedCtx?: AudioContext, destinationNode?: AudioNode): void {
     if (typeof window === 'undefined') return;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
 
     if (!this.ctx) {
-      this.ctx = new AudioCtx();
+      if (sharedCtx) {
+        this.ctx = sharedCtx;
+        this.ownsContext = false;
+      } else {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        this.ctx = new AudioCtx();
+        this.ownsContext = true;
+      }
+
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted || this.paused ? 0 : 0.72;
-      this.masterGain.connect(this.ctx.destination);
+      this.masterGain.connect(destinationNode ?? this.ctx.destination);
 
       this.noiseBuffer = this.createPinkNoiseBuffer(this.ctx, 3);
       this.startAmbience();
-      this.started = true;
     }
 
     if (this.ctx.state === 'suspended') {
@@ -90,9 +109,9 @@ export class RuinsAudioEngine {
   private startAmbience(): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
 
-    // Gentle sunlit breeze bed
+    // 1. Soft sunlit breeze bed
     this.ambientGain = this.ctx.createGain();
-    this.ambientGain.gain.value = 0.14;
+    this.ambientGain.gain.value = 0.055;
     const windSrc = this.ctx.createBufferSource();
     windSrc.buffer = this.noiseBuffer;
     windSrc.loop = true;
@@ -107,184 +126,148 @@ export class RuinsAudioEngine {
     this.ambientGain.connect(this.masterGain);
     windSrc.start();
 
-    // Waterfall rushing stream bed (volume updates with player distance)
+    // 2. Distance-attenuated soothing pool water bed (0.0 at >= 16u, max 0.22 next to pool edge)
+    this.poolWaterGain = this.ctx.createGain();
+    this.poolWaterGain.gain.value = 0.0;
+    const poolSrc = this.ctx.createBufferSource();
+    poolSrc.buffer = this.noiseBuffer;
+    poolSrc.loop = true;
+
+    const poolLp = this.ctx.createBiquadFilter();
+    poolLp.type = 'lowpass';
+    poolLp.frequency.value = 920;
+
+    poolSrc.connect(poolLp);
+    poolLp.connect(this.poolWaterGain);
+    this.poolWaterGain.connect(this.masterGain);
+    poolSrc.start();
+
+    // 3. Spatialized waterfall cascade layer (rushing roar + mist near the waterfall cliff)
     this.waterfallGain = this.ctx.createGain();
-    this.waterfallGain.gain.value = 0.12;
+    this.waterfallGain.gain.value = 0.0;
+    this.waterfallPanner = this.ctx.createStereoPanner();
     const wfSrc = this.ctx.createBufferSource();
     wfSrc.buffer = this.noiseBuffer;
     wfSrc.loop = true;
 
-    const wfFilter = this.ctx.createBiquadFilter();
-    wfFilter.type = 'lowpass';
-    wfFilter.frequency.value = 1150;
+    const wfLp = this.ctx.createBiquadFilter();
+    wfLp.type = 'lowpass';
+    wfLp.frequency.value = 480;
 
-    wfSrc.connect(wfFilter);
-    wfFilter.connect(this.waterfallGain);
+    wfSrc.connect(wfLp);
+    wfLp.connect(this.waterfallPanner);
+    this.waterfallPanner.connect(this.waterfallGain);
     this.waterfallGain.connect(this.masterGain);
     wfSrc.start();
 
-    // Dedicated Syrian Oud proximity bus
-    this.oudGain = this.ctx.createGain();
-    this.oudGain.gain.value = 0.24;
-    this.oudGain.connect(this.masterGain);
+    // 4. Spatialized tree-canopy leaf rustle (0.0 at >= 14u -> 0.085 under gnarled courtyard trees)
+    this.foliageGain = this.ctx.createGain();
+    this.foliageGain.gain.value = 0.0;
+    this.foliagePanner = this.ctx.createStereoPanner();
+    const leafSrc = this.ctx.createBufferSource();
+    leafSrc.buffer = this.noiseBuffer;
+    leafSrc.loop = true;
 
-    // Expressive Syrian Oud Maqam Taqsim phrases played continuously with natural rests
-    const scheduleNextOud = (initial = false) => {
-      const delayMs = initial ? 450 : 2100 + Math.random() * 1900;
-      this.chimeTimer = window.setTimeout(() => {
-        if (this.started && !this.muted && !this.paused && this.ctx?.state === 'running') {
-          this.playSyrianOudMelody();
-        }
-        scheduleNextOud(false);
-      }, delayMs);
-    };
-    scheduleNextOud(true);
+    const leafBp = this.ctx.createBiquadFilter();
+    leafBp.type = 'bandpass';
+    leafBp.frequency.value = 1750;
+    leafBp.Q.value = 1.25;
+
+    leafSrc.connect(leafBp);
+    leafBp.connect(this.foliagePanner);
+    this.foliagePanner.connect(this.foliageGain);
+    this.foliageGain.connect(this.masterGain);
+    leafSrc.start();
+
+    // 5. Spatialized courtyard songbird chirps near trees & sunlit arches
+    this.birdGain = this.ctx.createGain();
+    this.birdGain.gain.value = 0.0;
+    this.birdPanner = this.ctx.createStereoPanner();
+    this.birdPanner.connect(this.birdGain);
+    this.birdGain.connect(this.masterGain);
+    this.scheduleNextBirdCall(true);
   }
 
-  private pluckOudNote(when: number, freq: number, duration: number, level: number, glideFrom?: number): void {
-    if (!this.ctx || !this.oudGain) return;
-
-    // Double-course Syrian oud string synthesis (warm body filter + slight unison chorus)
-    const bodyFilter = this.ctx.createBiquadFilter();
-    bodyFilter.type = 'lowpass';
-    bodyFilter.frequency.setValueAtTime(Math.min(3400, freq * 6.5), when);
-    bodyFilter.frequency.exponentialRampToValueAtTime(Math.max(320, freq * 1.9), when + duration * 0.75);
-    bodyFilter.Q.value = 1.8;
-
-    const woodRes = this.ctx.createBiquadFilter();
-    woodRes.type = 'peaking';
-    woodRes.frequency.value = 285; // Oud bowl resonance
-    woodRes.Q.value = 2.1;
-    woodRes.gain.value = 4.5;
-
-    const noteGain = this.ctx.createGain();
-    noteGain.gain.setValueAtTime(0.0001, when);
-    noteGain.gain.linearRampToValueAtTime(level, when + 0.012);
-    noteGain.gain.exponentialRampToValueAtTime(level * 0.42, when + 0.16);
-    noteGain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
-
-    const oscA = this.ctx.createOscillator();
-    oscA.type = 'sawtooth';
-    const oscB = this.ctx.createOscillator();
-    oscB.type = 'triangle';
-
-    const startFreq = glideFrom ?? freq;
-    oscA.frequency.setValueAtTime(startFreq, when);
-    oscB.frequency.setValueAtTime(startFreq * 1.0018, when);
-    if (glideFrom) {
-      oscA.frequency.exponentialRampToValueAtTime(freq, when + 0.075);
-      oscB.frequency.exponentialRampToValueAtTime(freq * 1.0018, when + 0.075);
-    }
-
-    const mixA = this.ctx.createGain();
-    mixA.gain.value = 0.42;
-    const mixB = this.ctx.createGain();
-    mixB.gain.value = 0.75;
-
-    oscA.connect(mixA);
-    oscB.connect(mixB);
-    mixA.connect(bodyFilter);
-    mixB.connect(bodyFilter);
-    bodyFilter.connect(woodRes);
-    woodRes.connect(noteGain);
-    noteGain.connect(this.oudGain);
-
-    oscA.start(when);
-    oscB.start(when);
-    oscA.stop(when + duration + 0.04);
-    oscB.stop(when + duration + 0.04);
+  private scheduleNextBirdCall(initial = false): void {
+    if (this.disposed) return;
+    const delayMs = initial ? 1800 : 4200 + Math.random() * 4400;
+    this.birdTimer = window.setTimeout(() => {
+      if (!this.disposed && !this.muted && !this.paused && this.ctx?.state === 'running') {
+        this.playAmbientBirdChirp();
+      }
+      this.scheduleNextBirdCall(false);
+    }, delayMs);
   }
 
-  private playSyrianOudMelody(): void {
-    if (!this.ctx || !this.oudGain) return;
+  private smoothAttenuation(distance: number, minDist: number, maxDist: number, maxVolume: number): number {
+    const t = Math.max(0, Math.min(1, 1 - (distance - minDist) / (maxDist - minDist)));
+    const smooth = t * t * (3 - 2 * t);
+    return smooth * maxVolume;
+  }
+
+  public updateEnvironmentProximities(env: EnvironmentAudioSnapshot): void {
+    if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // Traditional Maqam Hijaz on D (D3=146.83, D4=293.66, Eb4=311.13, F#4=369.99, G4=392.00, A4=440.00, Bb4=466.16, C5=523.25)
-    // and Maqam Bayati on D (E-half-flat=320.2 Hz, F4=349.23 Hz)
-    const phrases: Array<Array<{ f: number; dt: number; dur: number; amp: number; glide?: number }>> = [
-      // Phrase 1: Warm Hijaz opening Taqsim with Karar bass pluck
-      [
-        { f: 146.83, dt: 0.0, dur: 1.45, amp: 0.24 },
-        { f: 293.66, dt: 0.14, dur: 0.72, amp: 0.26 },
-        { f: 369.99, dt: 0.56, dur: 0.65, amp: 0.23, glide: 311.13 },
-        { f: 392.00, dt: 1.02, dur: 0.58, amp: 0.24 },
-        { f: 369.99, dt: 1.38, dur: 0.46, amp: 0.20 },
-        { f: 311.13, dt: 1.72, dur: 0.55, amp: 0.22 },
-        { f: 293.66, dt: 2.15, dur: 1.25, amp: 0.26 },
-      ],
-      // Phrase 2: Upper Hijaz ascending ornament
-      [
-        { f: 196.00, dt: 0.0, dur: 1.1, amp: 0.18 },
-        { f: 392.00, dt: 0.10, dur: 0.48, amp: 0.24 },
-        { f: 440.00, dt: 0.46, dur: 0.52, amp: 0.25 },
-        { f: 466.16, dt: 0.86, dur: 0.42, amp: 0.22 },
-        { f: 440.00, dt: 1.18, dur: 0.65, amp: 0.24, glide: 466.16 },
-        { f: 392.00, dt: 1.68, dur: 0.46, amp: 0.21 },
-        { f: 369.99, dt: 2.02, dur: 0.85, amp: 0.23 },
-      ],
-      // Phrase 3: Soulful Syrian Bayati descending cadence (with E-half-flat ~320.2 Hz)
-      [
-        { f: 146.83, dt: 0.0, dur: 1.35, amp: 0.22 },
-        { f: 440.00, dt: 0.12, dur: 0.55, amp: 0.25 },
-        { f: 392.00, dt: 0.54, dur: 0.44, amp: 0.23 },
-        { f: 349.23, dt: 0.88, dur: 0.48, amp: 0.24 },
-        { f: 320.20, dt: 1.24, dur: 0.56, amp: 0.22, glide: 349.23 },
-        { f: 293.66, dt: 1.70, dur: 1.25, amp: 0.26 },
-      ],
-      // Phrase 4: Gentle rhythmic Aleppo Samai motif
-      [
-        { f: 293.66, dt: 0.0, dur: 0.42, amp: 0.24 },
-        { f: 311.13, dt: 0.30, dur: 0.34, amp: 0.20 },
-        { f: 369.99, dt: 0.56, dur: 0.55, amp: 0.25 },
-        { f: 392.00, dt: 0.98, dur: 0.38, amp: 0.22 },
-        { f: 311.13, dt: 1.28, dur: 0.42, amp: 0.20 },
-        { f: 293.66, dt: 1.62, dur: 0.95, amp: 0.25 },
-        { f: 220.00, dt: 2.15, dur: 1.15, amp: 0.19 },
-      ],
-    ];
+    // 1. Pool water edge sound: 0.0 at >= 16 units away -> 0.22 right next to water
+    if (this.poolWaterGain) {
+      const waterLevel = this.smoothAttenuation(env.poolEdgeDist, 0.35, 16.0, 0.22);
+      this.poolWaterGain.gain.setTargetAtTime(waterLevel, now, 0.14);
+    }
 
-    const phrase = phrases[this.oudPhraseIndex % phrases.length];
-    this.oudPhraseIndex += 1;
+    // 2. Waterfall cascade rush: 0.0 at >= 16 units away -> 0.11 near cascade cliff
+    if (this.waterfallGain) {
+      const wfLevel = this.smoothAttenuation(env.waterfallDist, 3.0, 16.0, 0.11);
+      this.waterfallGain.gain.setTargetAtTime(wfLevel, now, 0.14);
+    }
+    if (this.waterfallPanner) {
+      this.waterfallPanner.pan.setTargetAtTime(Math.max(-0.85, Math.min(0.85, env.waterfallPan)), now, 0.14);
+    }
 
-    for (const note of phrase) {
-      this.pluckOudNote(now + note.dt, note.f, note.dur, note.amp, note.glide);
+    // 3. Tree canopy leaf rustle: 0.0 at >= 14 units -> 0.085 beneath gnarled trees
+    if (this.foliageGain) {
+      const leafLevel = this.smoothAttenuation(env.treeDist, 2.2, 14.0, 0.085);
+      this.foliageGain.gain.setTargetAtTime(leafLevel, now, 0.16);
+    }
+    if (this.foliagePanner) {
+      this.foliagePanner.pan.setTargetAtTime(Math.max(-0.85, Math.min(0.85, env.treePan)), now, 0.14);
+    }
+
+    // 4. Courtyard songbirds near garden trees: 0.0 at >= 22 units -> 0.075 nearby
+    if (this.birdGain) {
+      const birdLevel = this.smoothAttenuation(env.treeDist, 3.0, 22.0, 0.075);
+      this.birdGain.gain.setTargetAtTime(birdLevel, now, 0.2);
+    }
+    if (this.birdPanner) {
+      this.birdPanner.pan.setTargetAtTime(Math.max(-0.85, Math.min(0.85, env.treePan)), now, 0.16);
     }
   }
 
-  public updateWaterfallProximity(distance: number): void {
-    if (!this.ctx || !this.waterfallGain) return;
-    const clamped = Math.max(3, Math.min(34, distance));
-    const level = 0.05 + 0.24 * Math.pow(1 - (clamped - 3) / 31, 1.5);
-    this.waterfallGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.15);
-  }
-
-  public updateOudProximity(distance: number): void {
-    if (!this.ctx || !this.oudGain) return;
-    const clamped = Math.max(2.2, Math.min(28, distance));
-    const level = 0.09 + 0.42 * Math.pow(1 - (clamped - 2.2) / 25.8, 1.6);
-    this.oudGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.15);
-  }
-
-  private playAmbientBirdOrChime(): void {
-    if (!this.ctx || !this.masterGain) return;
+  private playAmbientBirdChirp(): void {
+    if (!this.ctx || !this.birdPanner) return;
     const now = this.ctx.currentTime;
-    const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
-    const freq = pentatonic[Math.floor(Math.random() * pentatonic.length)];
+    const baseFreqs = [1760, 1975, 2217, 2489, 2637];
+    const f1 = baseFreqs[Math.floor(Math.random() * baseFreqs.length)];
+    const notes = Math.random() > 0.4 ? 3 : 2;
 
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.015, now + 0.35);
+    for (let i = 0; i < notes; i++) {
+      const t = now + i * (0.11 + Math.random() * 0.05);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      const pitch = f1 * (i === 1 ? 1.12 : i === 2 ? 0.96 : 1.0);
+      osc.frequency.setValueAtTime(pitch * 0.92, t);
+      osc.frequency.exponentialRampToValueAtTime(pitch * 1.08, t + 0.065);
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.045, now + 0.04);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.4);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.35, t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
 
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 1.45);
+      osc.connect(gain);
+      gain.connect(this.birdPanner);
+      osc.start(t);
+      osc.stop(t + 0.12);
+    }
   }
 
   public playFootstep(surface: SurfaceType): void {
@@ -471,13 +454,14 @@ export class RuinsAudioEngine {
   }
 
   public dispose(): void {
-    if (this.chimeTimer !== null) {
-      window.clearTimeout(this.chimeTimer);
-      this.chimeTimer = null;
+    this.disposed = true;
+    if (this.birdTimer !== null) {
+      window.clearTimeout(this.birdTimer);
+      this.birdTimer = null;
     }
-    if (this.ctx) {
+    if (this.ctx && this.ownsContext) {
       this.ctx.close().catch(() => {});
-      this.ctx = null;
     }
+    this.ctx = null;
   }
 }
