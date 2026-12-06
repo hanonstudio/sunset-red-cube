@@ -133,6 +133,21 @@ test('jumping onto a placed stone lands cleanly on top of the stone', () => {
   assert.ok(Math.abs(player.y - STONE_SIZE) < 0.01);
 });
 
+test('single-tap jump without holding jump key still lands on top of a red stone', () => {
+  const s1 = makeStone('s1', 0, 0, 0);
+  const player = makePlayer({ x: 0, y: 0, z: 1.15, yaw: 0 });
+
+  let peakY = 0;
+  for (let i = 0; i < 65; i++) {
+    const moveZ = player.z > 0.12 ? -1 : 0;
+    stepPlayerPhysics(player, 0, moveZ, i === 0, false, 0.016, [s1]);
+    if (player.y > peakY) peakY = player.y;
+  }
+  assert.ok(peakY > STONE_SIZE + 0.05, `Expected peakY (${peakY}) to clear stone top (${STONE_SIZE})`);
+  assert.equal(player.grounded, true);
+  assert.equal(player.standingOnStoneId, 's1');
+});
+
 test('computeStackMetrics detects 3-high cairn achievement', () => {
   const s1 = makeStone('s1', 0, 0, 0);
   const s2 = makeStone('s2', 0, STONE_SIZE, 0);

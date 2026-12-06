@@ -13,8 +13,8 @@ export const PLAYER_RADIUS = 0.34;
 export const PLAYER_HEIGHT = 1.42;
 export const MOVE_SPEED = 5.4;
 export const CARRY_MOVE_SPEED = 4.35;
-export const GRAVITY = 24.0;
-export const JUMP_SPEED = 8.4;
+export const GRAVITY = 21.0;
+export const JUMP_SPEED = 8.8;
 export const COYOTE_TIME = 0.11;
 export const JUMP_BUFFER_TIME = 0.12;
 export const PICKUP_RANGE = 2.35;
@@ -488,9 +488,9 @@ export function stepPlayerPhysics(
     jumped = true;
   }
 
-  // Variable jump height cut when Space is released early
-  if (!jumpHeld && player.vy > 2.2) {
-    player.vy *= Math.pow(0.45, dt * 16);
+  // Variable jump height cut when Space is released early (minimum tap still clears a red stone)
+  if (!jumpHeld && player.vy > 6.0) {
+    player.vy *= Math.pow(0.72, dt * 10);
   }
 
   // Apply gravity

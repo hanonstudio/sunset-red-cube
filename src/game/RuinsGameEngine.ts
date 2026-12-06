@@ -94,6 +94,7 @@ export class RuinsGameEngine {
 
   private keysHeld = new Set<string>();
   private jumpJustPressed = false;
+  private touchJumpHoldTimer = 0;
   private interactJustPressed = false;
   private touchMoveX = 0;
   private touchMoveY = 0;
@@ -308,6 +309,7 @@ export class RuinsGameEngine {
       onJump: () => {
         this.unlockAudio();
         this.jumpJustPressed = true;
+        this.touchJumpHoldTimer = 0.38;
       },
       onTapWorld: (clientX, clientY) => {
         this.unlockAudio();
@@ -401,6 +403,7 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.gestureControls?.reset();
     this.jumpJustPressed = false;
+    this.touchJumpHoldTimer = 0;
     this.interactJustPressed = false;
     this.timer.reset();
 
@@ -421,6 +424,7 @@ export class RuinsGameEngine {
     this.keysHeld.clear();
     this.touchMoveX = 0;
     this.touchMoveY = 0;
+    this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.audio.setPaused(true);
     this.syncListenerMasterVolume();
@@ -434,6 +438,7 @@ export class RuinsGameEngine {
     this.keysHeld.clear();
     this.touchMoveX = 0;
     this.touchMoveY = 0;
+    this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.timer.reset();
     this.unlockAudio();
@@ -451,6 +456,7 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.gestureControls?.reset();
     this.jumpJustPressed = false;
+    this.touchJumpHoldTimer = 0;
     this.interactJustPressed = false;
     this.timer.reset();
 
@@ -559,6 +565,7 @@ export class RuinsGameEngine {
     this.keysHeld.clear();
     this.touchMoveX = 0;
     this.touchMoveY = 0;
+    this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.draggingCamera = false;
     this.timer.reset();
@@ -594,6 +601,7 @@ export class RuinsGameEngine {
     this.keysHeld.clear();
     this.touchMoveX = 0;
     this.touchMoveY = 0;
+    this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.draggingCamera = false;
   };
@@ -781,7 +789,8 @@ export class RuinsGameEngine {
     const worldMoveX = rawRight * cosY - rawForward * sinY;
     const worldMoveZ = -rawRight * sinY - rawForward * cosY;
 
-    const jumpHeld = this.keysHeld.has('Space');
+    this.touchJumpHoldTimer = Math.max(0, this.touchJumpHoldTimer - dt);
+    const jumpHeld = this.keysHeld.has('Space') || this.touchJumpHoldTimer > 0;
     const stepRes = stepPlayerPhysics(
       this.player,
       worldMoveX,
