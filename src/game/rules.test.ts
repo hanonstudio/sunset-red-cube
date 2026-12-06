@@ -161,3 +161,83 @@ test('computeStackMetrics detects 3-high cairn achievement', () => {
   assert.equal(m3.tallestStack, 3);
   assert.equal(m3.cairnAchieved, true);
 });
+
+test('boy can jump onto courtyard broken pillar plinth and stand on broken column crown', () => {
+  const stones = createInitialStones();
+  // Stand beside the west edge of courtyard-pillar-plinth (-7.89..-6.31, maxY=0.52) and jump onto it
+  const player = makePlayer({ x: -8.35, y: 0, z: 3.9, yaw: -Math.PI / 2 });
+  for (let i = 0; i < 60; i++) {
+    const moveX = player.x < -7.85 ? 1 : 0;
+    stepPlayerPhysics(player, moveX, 0, i === 0, i < 16, 0.016, stones);
+  }
+  assert.equal(player.grounded, true);
+  assert.ok(
+    Math.abs(player.y - 0.52) < 0.02 || Math.abs(player.y - 0.74) < 0.02,
+    `Expected boy on pillar plinth (0.52) or molding (0.74), got y=${player.y}`,
+  );
+  assert.equal(player.surface, 'stone');
+
+  // Standing atop broken column crown (-7.1, 3.50, 3.9) remains solidly supported
+  const atopCrown = makePlayer({ x: -7.1, y: 3.50, z: 3.9 });
+  for (let i = 0; i < 15; i++) {
+    stepPlayerPhysics(atopCrown, 0, 0, false, false, 0.016, stones);
+  }
+  assert.equal(atopCrown.grounded, true);
+  assert.ok(Math.abs(atopCrown.y - 3.50) < 0.01);
+});
+
+test('boy can step onto rotated fallen stone blocks and jump onto stream boulders', () => {
+  const stones = createInitialStones();
+
+  // Fallen block 3 at (8.2, 0.36, 5.4, yaw=0.72) rotated in XZ
+  const rotatedWalker = makePlayer({ x: 8.2, y: 0, z: 6.3, yaw: 0 });
+  for (let i = 0; i < 45; i++) {
+    const moveZ = rotatedWalker.z > 5.45 ? -1 : 0;
+    stepPlayerPhysics(rotatedWalker, 0, moveZ, false, false, 0.016, stones);
+  }
+  assert.equal(rotatedWalker.grounded, true);
+  assert.ok(
+    Math.abs(rotatedWalker.y - 0.36) < 0.01,
+    `Expected boy stepped onto rotated fallen stone (0.36), got y=${rotatedWalker.y}`,
+  );
+  assert.equal(rotatedWalker.surface, 'stone');
+
+  // North-rim stream boulder at (-6.2, 0.72, -11.7)
+  const jumper = makePlayer({ x: -6.2, y: 0, z: -13.1, yaw: Math.PI });
+  for (let i = 0; i < 70; i++) {
+    const moveZ = jumper.z < -11.7 ? 1 : 0;
+    stepPlayerPhysics(jumper, 0, moveZ, i === 0, i < 18, 0.016, stones);
+  }
+  assert.equal(jumper.grounded, true);
+  assert.ok(
+    Math.abs(jumper.y - 0.72) < 0.01,
+    `Expected boy standing on stream boulder (0.72), got y=${jumper.y}`,
+  );
+});
+
+test('watchtower blocks walking through walls, allows standing on plinth, and arches stay open underneath', () => {
+  const stones = createInitialStones();
+
+  // Walking straight into watchtower south wall (minZ = -15.35) stops outside wall
+  const walker = makePlayer({ x: 12.2, y: 0, z: -14.2, yaw: 0 });
+  for (let i = 0; i < 45; i++) {
+    stepPlayerPhysics(walker, 0, -1, false, false, 0.016, stones);
+  }
+  assert.ok(walker.z > -15.35, `Expected watchtower wall to block player (z=${walker.z})`);
+
+  // Placing a stone or climbing onto watchtower plinth ledge (maxY = 2.20) supports player
+  const onWatchtowerPlinth = makePlayer({ x: 12.2, y: 2.20, z: -15.50 });
+  for (let i = 0; i < 15; i++) {
+    stepPlayerPhysics(onWatchtowerPlinth, 0, 0, false, false, 0.016, stones);
+  }
+  assert.equal(onWatchtowerPlinth.grounded, true);
+  assert.ok(Math.abs(onWatchtowerPlinth.y - 2.20) < 0.01);
+
+  // Walking straight beneath the southern entrance arch center (x=0, z=17.2) passes unobstructed
+  const archWalker = makePlayer({ x: 0, y: 0, z: 15.0, yaw: Math.PI });
+  for (let i = 0; i < 60; i++) {
+    stepPlayerPhysics(archWalker, 0, 1, false, false, 0.016, stones);
+  }
+  assert.ok(archWalker.z > 18.2, `Expected boy to walk cleanly under southern arch (z=${archWalker.z})`);
+});
+

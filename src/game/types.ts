@@ -10,8 +10,9 @@ export interface ColliderBox {
   maxZ: number;
   minY: number;
   maxY: number;
-  kind: 'wall' | 'pillar' | 'cliff' | 'terrace' | 'step';
+  kind: 'wall' | 'pillar' | 'cliff' | 'terrace' | 'step' | 'stone' | 'coping';
   walkableTop?: boolean;
+  yaw?: number;
 }
 
 export interface PondZone {

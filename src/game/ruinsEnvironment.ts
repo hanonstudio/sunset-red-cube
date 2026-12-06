@@ -1712,8 +1712,25 @@ export function buildRuinsEnvironment(
     // Exclude waterfall cliff bluff footprint & solid ruin piers
     if (gx < -13.3 && gz > -16.0 && gz < -3.2) return false;
     for (const col of WORLD_COLLIDERS) {
-      if (col.walkableTop) continue;
-      if (gx >= col.minX - 0.35 && gx <= col.maxX + 0.35 && gz >= col.minZ - 0.35 && gz <= col.maxZ + 0.35) {
+      if (col.minY > 0.25 || col.kind === 'coping') continue;
+      if (col.yaw && Math.abs(col.yaw) > 1e-5) {
+        const cx = (col.minX + col.maxX) * 0.5;
+        const cz = (col.minZ + col.maxZ) * 0.5;
+        const halfW = (col.maxX - col.minX) * 0.5 + 0.35;
+        const halfD = (col.maxZ - col.minZ) * 0.5 + 0.35;
+        const cosY = Math.cos(col.yaw);
+        const sinY = Math.sin(col.yaw);
+        const dx = gx - cx;
+        const dz = gz - cz;
+        const lx = dx * cosY - dz * sinY;
+        const lz = dx * sinY + dz * cosY;
+        if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfD) return false;
+      } else if (
+        gx >= col.minX - 0.35 &&
+        gx <= col.maxX + 0.35 &&
+        gz >= col.minZ - 0.35 &&
+        gz <= col.maxZ + 0.35
+      ) {
         return false;
       }
     }

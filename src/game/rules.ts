@@ -31,6 +31,7 @@ export function getEnvironmentFloorAt(
   currentFeetY: number,
   colliders: ColliderBox[] = WORLD_COLLIDERS,
   ponds: PondZone[] = POND_ZONES,
+  stepTolerance = 0.38,
 ): { y: number; surface: SurfaceType } {
   let bestY = 0;
   let surface: SurfaceType = isFlagstonePath(x, z) ? 'stone' : 'grass';
@@ -45,18 +46,36 @@ export function getEnvironmentFloorAt(
     }
   }
 
-  // Check walkable terraces/steps
+  // Check walkable terraces, steps, boulders, and stone building ledges
+  const pad = PLAYER_RADIUS * 0.70;
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
     if (!c.walkableTop) continue;
-    if (
-      x >= c.minX - PLAYER_RADIUS * 0.45 &&
-      x <= c.maxX + PLAYER_RADIUS * 0.45 &&
-      z >= c.minZ - PLAYER_RADIUS * 0.45 &&
-      z <= c.maxZ + PLAYER_RADIUS * 0.45
-    ) {
-      // Allow stepping up onto low stairs (<= 0.36m above feet) or landing on high terraces
-      if (currentFeetY >= c.maxY - 0.38 && c.maxY > bestY) {
+
+    let inside = false;
+    if (c.yaw && Math.abs(c.yaw) > 1e-5) {
+      const cx = (c.minX + c.maxX) * 0.5;
+      const cz = (c.minZ + c.maxZ) * 0.5;
+      const halfW = (c.maxX - c.minX) * 0.5;
+      const halfD = (c.maxZ - c.minZ) * 0.5;
+      const cosY = Math.cos(c.yaw);
+      const sinY = Math.sin(c.yaw);
+      const dx = x - cx;
+      const dz = z - cz;
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+      inside = Math.abs(lx) <= halfW + pad && Math.abs(lz) <= halfD + pad;
+    } else {
+      inside =
+        x >= c.minX - pad &&
+        x <= c.maxX + pad &&
+        z >= c.minZ - pad &&
+        z <= c.maxZ + pad;
+    }
+
+    if (inside) {
+      // Allow stepping up onto low stairs/curbs or landing cleanly on taller stone tops
+      if (currentFeetY >= c.maxY - stepTolerance && c.maxY > bestY) {
         bestY = c.maxY;
         surface = 'stone';
       }
@@ -415,7 +434,21 @@ function isBoxBlockedByCollider(
     // Skip walkable surface strictly below baseY
     if (c.maxY <= baseY + 0.04) continue;
     if (c.minY >= topY - 0.04) continue;
-    if (
+    if (c.yaw && Math.abs(c.yaw) > 1e-5) {
+      const boxCx = (c.minX + c.maxX) * 0.5;
+      const boxCz = (c.minZ + c.maxZ) * 0.5;
+      const halfW = (c.maxX - c.minX) * 0.5;
+      const halfD = (c.maxZ - c.minZ) * 0.5;
+      const cosY = Math.cos(c.yaw);
+      const sinY = Math.sin(c.yaw);
+      const dx = cx - boxCx;
+      const dz = cz - boxCz;
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+      if (Math.abs(lx) < halfW + half && Math.abs(lz) < halfD + half) {
+        return true;
+      }
+    } else if (
       cx + half > c.minX &&
       cx - half < c.maxX &&
       cz + half > c.minZ &&
@@ -523,7 +556,15 @@ export function stepPlayerPhysics(
   const prevY = player.y;
   player.y += player.vy * dt;
 
-  const envFloor = getEnvironmentFloorAt(player.x, player.z, prevY, colliders, ponds);
+  const envStepTolerance = player.grounded ? 0.38 : 0.22;
+  const envFloor = getEnvironmentFloorAt(
+    player.x,
+    player.z,
+    prevY,
+    colliders,
+    ponds,
+    envStepTolerance,
+  );
   let supportY = envFloor.y;
   let supportSurface: SurfaceType = envFloor.surface;
   let supportStoneId: string | null = null;
@@ -582,15 +623,20 @@ function resolveHorizontalCollisions(
 ): void {
   const feetY = player.y;
   const headY = feetY + PLAYER_HEIGHT;
+  const stepAllowance = player.grounded ? 0.36 : 0.20;
 
   // 1. Static colliders
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    // Walkable stairs / ledges that are low enough to step onto don't block horizontally
-    if (c.walkableTop && c.maxY <= feetY + 0.36) continue;
+    // Walkable stairs / ledges / boulders within step-up range don't block horizontally
+    if (c.walkableTop && c.maxY <= feetY + stepAllowance) continue;
     if (c.minY >= headY - 0.05 || c.maxY <= feetY + 0.05) continue;
 
-    pushCircleOutOfBox(player, c.minX, c.maxX, c.minZ, c.maxZ, PLAYER_RADIUS);
+    if (c.yaw && Math.abs(c.yaw) > 1e-5) {
+      pushCircleOutOfOrientedBox(player, c, PLAYER_RADIUS);
+    } else {
+      pushCircleOutOfBox(player, c.minX, c.maxX, c.minZ, c.maxZ, PLAYER_RADIUS);
+    }
   }
 
   // 2. Placed red cube stones
@@ -614,8 +660,35 @@ function resolveHorizontalCollisions(
   }
 }
 
-function pushCircleOutOfBox(
+function pushCircleOutOfOrientedBox(
   player: PlayerState,
+  c: ColliderBox,
+  radius: number,
+): void {
+  const cx = (c.minX + c.maxX) * 0.5;
+  const cz = (c.minZ + c.maxZ) * 0.5;
+  const halfW = (c.maxX - c.minX) * 0.5;
+  const halfD = (c.maxZ - c.minZ) * 0.5;
+  const yaw = c.yaw ?? 0;
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const dx = player.x - cx;
+  const dz = player.z - cz;
+  const localPlayer = {
+    x: dx * cosY - dz * sinY,
+    z: dx * sinY + dz * cosY,
+  };
+  const beforeX = localPlayer.x;
+  const beforeZ = localPlayer.z;
+  pushCircleOutOfBox(localPlayer, -halfW, halfW, -halfD, halfD, radius);
+  if (localPlayer.x !== beforeX || localPlayer.z !== beforeZ) {
+    player.x = cx + localPlayer.x * cosY + localPlayer.z * sinY;
+    player.z = cz - localPlayer.x * sinY + localPlayer.z * cosY;
+  }
+}
+
+function pushCircleOutOfBox(
+  player: { x: number; z: number },
   minX: number,
   maxX: number,
   minZ: number,
