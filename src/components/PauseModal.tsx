@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import type { CharacterKind, HudSnapshot } from '../game/types';
+import type { CharacterKind, HudSnapshot, RoomMode } from '../game/types';
+import type { LegalTab } from './LegalModal';
 
 interface PauseModalProps {
   hud: HudSnapshot;
@@ -7,7 +8,9 @@ interface PauseModalProps {
   onRestart: () => void;
   onTitle: () => void;
   onSelectCharacter: (character: CharacterKind) => void;
+  onSelectRoomMode: (mode: RoomMode) => void;
   onJoinRoom: (roomCode: string) => void;
+  onOpenLegal: (tab: LegalTab) => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
@@ -16,7 +19,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onRestart,
   onTitle,
   onSelectCharacter,
+  onSelectRoomMode,
   onJoinRoom,
+  onOpenLegal,
 }) => {
   const [roomInput, setRoomInput] = useState(hud.roomCode);
 
@@ -86,6 +91,38 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           </button>
         </div>
 
+        {/* Room Mode Switch inside Pause */}
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectRoomMode('ai');
+            }}
+            className={`py-2 rounded-lg text-xs font-bold border-2 cursor-pointer transition-colors ${
+              hud.roomMode === 'ai'
+                ? 'border-[#34231f] bg-[#f7cf34] text-[#1f2b3d]'
+                : 'border-[#cbb899] bg-[#efe3cb] text-[#52647a] hover:bg-[#e7d6b5]'
+            }`}
+          >
+            Play vs AI
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectRoomMode('multiplayer');
+            }}
+            className={`py-2 rounded-lg text-xs font-bold border-2 cursor-pointer transition-colors ${
+              hud.roomMode === 'multiplayer'
+                ? 'border-[#34231f] bg-[#f7cf34] text-[#1f2b3d]'
+                : 'border-[#cbb899] bg-[#efe3cb] text-[#52647a] hover:bg-[#e7d6b5]'
+            }`}
+          >
+            Wait for Player
+          </button>
+        </div>
+
         {/* Switch Room */}
         <div className="mt-3 flex gap-2">
           <input
@@ -141,6 +178,43 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             Title Screen
           </button>
         </div>
+
+        <nav
+          aria-label="Legal and privacy preferences"
+          className="mt-4 pt-3 border-t border-[#cbb899] flex flex-wrap items-center justify-center gap-2 text-[11px] font-semibold text-[#52647a]"
+        >
+          <button
+            type="button"
+            onClick={() => onOpenLegal('privacy')}
+            className="underline hover:text-[#1f2b3d] cursor-pointer py-1"
+          >
+            Privacy
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onOpenLegal('cookies')}
+            className="underline hover:text-[#1f2b3d] cursor-pointer py-1"
+          >
+            Cookies &amp; Storage
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onOpenLegal('terms')}
+            className="underline hover:text-[#1f2b3d] cursor-pointer py-1"
+          >
+            Terms
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onOpenLegal('imprint')}
+            className="underline hover:text-[#1f2b3d] cursor-pointer py-1"
+          >
+            Legal Notice
+          </button>
+        </nav>
       </div>
     </div>
   );

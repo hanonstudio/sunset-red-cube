@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { CharacterKind, HudSnapshot } from '../game/types';
+import type { CharacterKind, HudSnapshot, RoomMode } from '../game/types';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -8,6 +8,7 @@ interface GameHudProps {
   onInteract: () => void;
   onThrowDuck: () => void;
   onSwitchCharacter: (character: CharacterKind) => void;
+  onSelectRoomMode: (mode: RoomMode) => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -17,12 +18,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   onInteract,
   onThrowDuck,
   onSwitchCharacter,
+  onSelectRoomMode,
 }) => {
   const [copiedInvite, setCopiedInvite] = useState(false);
 
   const handleCopyInvite = async () => {
     const url = new URL(window.location.href);
     url.searchParams.set('room', hud.roomCode);
+    url.searchParams.set('mode', hud.roomMode);
     try {
       await navigator.clipboard.writeText(url.toString());
       setCopiedInvite(true);
@@ -31,6 +34,8 @@ export const GameHud: React.FC<GameHudProps> = ({
       // Clipboard blocked in restricted iframe
     }
   };
+
+  const waitingForPlayer = hud.roomMode === 'multiplayer' && hud.remotePlayers.length === 0;
 
   const totalHeldDucks = hud.leftHandDucks + hud.rightHandDucks;
   const bothHandsFree = totalHeldDucks === 0 && !hud.carryingStone;
@@ -201,13 +206,44 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* Round Winner Banner */}
-      {hud.winnerName && (
+      {/* Waiting for Player 2 or Round Winner Banner */}
+      {hud.winnerName ? (
         <div className="self-center px-6 py-3 rounded-2xl border-2 border-[#34231f] bg-[#ffe88c] shadow-[0_5px_0_#34231f] text-center text-[#1f2b3d]">
           <div className="text-xs font-bold uppercase tracking-wider text-[#8f4c12]">Round Complete</div>
           <div className="font-display text-2xl font-bold">{hud.winnerName} Wins!</div>
         </div>
-      )}
+      ) : waitingForPlayer ? (
+        <div
+          data-testid="waiting-for-player-banner"
+          className="pointer-events-auto self-center px-4 py-2 rounded-xl border-2 border-[#3a495e] bg-[#f7eedc]/95 shadow-[0_3px_0_rgba(44,58,78,0.82)] text-[#253244] flex flex-wrap items-center justify-center gap-3"
+        >
+          <span className="text-xs font-bold">
+            Waiting for another player in room &ldquo;{hud.roomCode}&rdquo;
+          </span>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleCopyInvite();
+            }}
+            className="px-2.5 py-1 rounded-lg border border-[#3a495e] bg-[#efe3cb] hover:bg-[#e4d2ae] text-xs font-bold cursor-pointer"
+          >
+            {copiedInvite ? 'Link Copied' : 'Copy Invite'}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectRoomMode('ai');
+            }}
+            className="px-2.5 py-1 rounded-lg border border-[#34231f] bg-[#f7cf34] hover:bg-[#eec11d] text-xs font-bold cursor-pointer"
+          >
+            Add AI Instead
+          </button>
+        </div>
+      ) : null}
 
       {/* Bottom Contextual Interaction Cue + Throw Duck Action + Quiet Controls Strip */}
       <div className="flex flex-col items-center gap-2.5">
@@ -255,12 +291,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }}
                 className="px-4 py-2 rounded-xl border-2 border-[#34231f] bg-[#f7cf34] hover:bg-[#eec11d] shadow-[0_3px_0_#34231f] text-[#1f2b3d] flex items-center gap-2.5 cursor-pointer transition-colors"
               >
-                <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#34231f] text-[#fffaf2] text-xs font-bold">
-                  Q
+                <span
+                  aria-hidden="true"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#34231f] text-[#fffaf2]"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="6" y="3" width="12" height="18" rx="6" />
+                    <path d="M6 10h12" />
+                    <path d="M12 3v7" />
+                    <path d="M8 6.5a3.5 3.5 0 0 1 3.5-3" />
+                  </svg>
                 </span>
                 <div className="text-left leading-tight">
                   <div className="text-sm font-bold">Throw Duck ({totalHeldDucks})</div>
-                  <div className="text-xs font-medium opacity-85">Click or press Q</div>
+                  <div className="text-xs font-medium opacity-85">Left Click to throw</div>
                 </div>
               </button>
             </div>
@@ -272,10 +316,10 @@ export const GameHud: React.FC<GameHudProps> = ({
           style={{ textShadow: '0 1px 6px rgba(255, 250, 238, 0.92)' }}
         >
           {hud.carryingStone
-            ? 'Holding Red Block (Shields Ducks) · E Place · Space Jump · Arrows Move'
+            ? 'Holding Red Block (Shields Ducks) · E Place · Space Jump · Move Mouse to Look'
             : totalHeldDucks > 0
-              ? 'Click / Q Throw Duck · E Grab More (2/hand max) · Throw ducks to free hands for Red Blocks'
-              : 'E Grab Pond Ducks (2/hand) or Red Blocks · Hide behind stone ruins or red blocks'}
+              ? 'Left Click Throw Duck · Move Mouse to Look · E Grab More (2/hand max)'
+              : 'Move Mouse to Look · E Grab Pond Ducks (2/hand) or Red Blocks · Hide behind ruins'}
         </p>
       </div>
     </div>

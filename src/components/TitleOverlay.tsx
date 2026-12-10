@@ -1,18 +1,23 @@
 import React, { useState } from 'react';
-import type { CharacterKind, HudSnapshot } from '../game/types';
+import type { CharacterKind, HudSnapshot, RoomMode } from '../game/types';
+import type { LegalTab } from './LegalModal';
 
 interface TitleOverlayProps {
   hud: HudSnapshot;
   onSelectCharacter: (character: CharacterKind, name?: string) => void;
-  onJoinRoom: (roomCode: string, name?: string) => void;
+  onSelectRoomMode: (mode: RoomMode) => void;
+  onJoinRoom: (roomCode: string, name?: string, mode?: RoomMode) => void;
   onStart: () => void;
+  onOpenLegal: (tab: LegalTab) => void;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   hud,
   onSelectCharacter,
+  onSelectRoomMode,
   onJoinRoom,
   onStart,
+  onOpenLegal,
 }) => {
   const [nameInput, setNameInput] = useState(hud.playerName);
   const [roomInput, setRoomInput] = useState(hud.roomCode);
@@ -34,7 +39,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     const cleanRoom = roomInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'ruins';
     const cleanName = nameInput.trim().slice(0, 16) || (hud.character === 'girl' ? 'Maya' : 'Leo');
     if (cleanRoom !== hud.roomCode || cleanName !== hud.playerName) {
-      onJoinRoom(cleanRoom, cleanName);
+      onJoinRoom(cleanRoom, cleanName, hud.roomMode);
     }
     onStart();
   };
@@ -43,6 +48,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     const cleanRoom = roomInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'ruins';
     const url = new URL(window.location.href);
     url.searchParams.set('room', cleanRoom);
+    url.searchParams.set('mode', hud.roomMode);
     try {
       await navigator.clipboard.writeText(url.toString());
       setCopiedInvite(true);
@@ -153,11 +159,48 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </button>
         </div>
 
+        {/* Opponent Mode Selector: AI Opponent vs Wait for Human Player */}
+        <div className="mt-3 grid grid-cols-2 gap-2.5" role="group" aria-label="Match mode">
+          <button
+            type="button"
+            data-testid="mode-ai"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectRoomMode('ai');
+            }}
+            className={`px-3 py-2 rounded-xl border-2 text-left transition-colors cursor-pointer ${
+              hud.roomMode === 'ai'
+                ? 'border-[#34231f] bg-[#f7cf34] shadow-[0_3px_0_#34231f] text-[#1f2b3d]'
+                : 'border-[#56677d]/60 bg-[#f7eedc]/75 hover:bg-[#f7eedc] text-[#3a495e]'
+            }`}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider opacity-80">Solo Match</div>
+            <div className="text-xs font-bold truncate">Play vs AI Player</div>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mode-multiplayer"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectRoomMode('multiplayer');
+            }}
+            className={`px-3 py-2 rounded-xl border-2 text-left transition-colors cursor-pointer ${
+              hud.roomMode === 'multiplayer'
+                ? 'border-[#34231f] bg-[#f7cf34] shadow-[0_3px_0_#34231f] text-[#1f2b3d]'
+                : 'border-[#56677d]/60 bg-[#f7eedc]/75 hover:bg-[#f7eedc] text-[#3a495e]'
+            }`}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider opacity-80">Online Room</div>
+            <div className="text-xs font-bold truncate">Wait for Player 2</div>
+          </button>
+        </div>
+
         {/* Name & Shared Room Row */}
         <div className="mt-3 grid grid-cols-2 gap-2.5">
           <label className="block">
             <span className="block text-[11px] font-bold uppercase tracking-wider text-[#425368] mb-1">
-              Name
+              Nickname (No Real Name)
             </span>
             <input
               type="text"
@@ -170,13 +213,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 onSelectCharacter(hud.character, cleanName);
               }}
               className="w-full px-3 py-2 rounded-lg border-2 border-[#3a495e] bg-[#fffaf0] text-sm font-semibold text-[#1f2b3d] focus:outline-none focus:border-[#c94538]"
-              placeholder="Your name"
+              placeholder="Fun nickname"
             />
           </label>
 
           <label className="block">
             <span className="block text-[11px] font-bold uppercase tracking-wider text-[#425368] mb-1">
-              Room ({hud.playerCount} in courtyard)
+              {hud.roomMode === 'multiplayer' && hud.playerCount <= 1
+                ? 'Room (Waiting for P2)'
+                : `Room (${hud.playerCount} in courtyard)`}
             </span>
             <input
               type="text"
@@ -187,7 +232,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 const cleanRoom = roomInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'ruins';
                 setRoomInput(cleanRoom);
                 if (cleanRoom !== hud.roomCode) {
-                  onJoinRoom(cleanRoom, nameInput);
+                  onJoinRoom(cleanRoom, nameInput, hud.roomMode);
                 }
               }}
               className="w-full px-3 py-2 rounded-lg border-2 border-[#3a495e] bg-[#fffaf0] text-sm font-semibold text-[#1f2b3d] focus:outline-none focus:border-[#c94538]"
@@ -206,7 +251,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             }}
             className="px-7 py-3 rounded-lg bg-[#c94538] hover:bg-[#b5392d] active:translate-y-0.5 text-[#fffaf2] font-semibold text-base tracking-wide border-2 border-[#34231f] shadow-[0_4px_0_#34231f] transition-transform cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#253244]"
           >
-            Enter Ruins
+            {hud.roomMode === 'multiplayer' ? 'Enter Waiting Room' : 'Enter Ruins'}
           </button>
 
           <button
@@ -222,14 +267,53 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
       </div>
 
-      {/* Single flat borderless control hint line in bottom safe margin */}
-      <div className="w-full flex justify-center">
+      {/* Quiet control hint + accessible legal links in bottom safe margin */}
+      <div className="w-full flex flex-col items-center gap-1.5">
         <p
-          className="text-xs md:text-sm font-semibold tracking-wide text-[#253244]"
+          className="text-xs md:text-sm font-semibold tracking-wide text-[#253244] text-center"
           style={{ textShadow: '0 1px 8px rgba(255, 250, 238, 0.95)' }}
         >
-          Arrows Move · Space Jump · E Grab Duck / Red Block · Click or Q Throw Duck · Drag Look
+          Arrows / WASD Move · Space Jump · E Grab Duck / Red Block · Left Click Throw Duck · Move Mouse Look
         </p>
+        <nav
+          aria-label="Legal and privacy links"
+          className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-[#253244]"
+          style={{ textShadow: '0 1px 8px rgba(255, 250, 238, 0.95)' }}
+        >
+          <button
+            type="button"
+            data-testid="open-privacy-link"
+            onClick={() => onOpenLegal('privacy')}
+            className="underline hover:text-[#b8372b] cursor-pointer py-1 whitespace-nowrap"
+          >
+            Privacy Policy
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            data-testid="open-cookies-link"
+            onClick={() => onOpenLegal('cookies')}
+            className="underline hover:text-[#b8372b] cursor-pointer py-1 whitespace-nowrap"
+          >
+            Cookies &amp; Storage
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onOpenLegal('terms')}
+            className="underline hover:text-[#b8372b] cursor-pointer py-1 whitespace-nowrap"
+          >
+            Terms of Use
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onOpenLegal('imprint')}
+            className="underline hover:text-[#b8372b] cursor-pointer py-1 whitespace-nowrap"
+          >
+            Legal Notice
+          </button>
+        </nav>
       </div>
     </div>
   );

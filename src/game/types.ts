@@ -1,5 +1,7 @@
 export type GamePhase = 'title' | 'playing' | 'paused';
 
+export type RoomMode = 'ai' | 'multiplayer';
+
 export type CharacterKind = 'boy' | 'girl';
 
 export type SurfaceType = 'grass' | 'stone' | 'water' | 'redstone';
@@ -114,6 +116,7 @@ export interface HudSnapshot {
   character: CharacterKind;
   playerName: string;
   roomCode: string;
+  roomMode: RoomMode;
   playerCount: number;
   connected: boolean;
   remotePlayers: Array<{ id: string; name: string; character: CharacterKind; hp: number; isBot?: boolean }>;

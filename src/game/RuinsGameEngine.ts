@@ -48,6 +48,7 @@ import type {
   HudSnapshot,
   PlayerState,
   RemotePlayerSnapshot,
+  RoomMode,
   StoneEntity,
 } from './types';
 import {
@@ -235,6 +236,7 @@ export class RuinsGameEngine {
   private characterKind: CharacterKind = 'boy';
   private playerName = 'Leo';
   private roomCode = 'ruins';
+  private roomMode: RoomMode = 'ai';
   private localPlayerId: string | null = null;
   private mpConnected = false;
   private mpClient: MultiplayerClient;
@@ -252,11 +254,12 @@ export class RuinsGameEngine {
   private touchMoveY = 0;
   private gestureControls: GestureControlsHandle | null = null;
   private tapRaycastTargets: THREE.Object3D[] = [];
-  private draggingCamera = false;
-  private pointerDownX = 0;
-  private pointerDownY = 0;
+  private hasPointerSample = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private mouseEdgeTurn = 0;
+  private lastMouseLookAt = -10;
+  private pendingThrowScreenPos: { x: number; y: number } | null = null;
 
   private cameraYaw = 0;
   private cameraPitch = 0.18;
@@ -382,6 +385,9 @@ export class RuinsGameEngine {
     if (urlName) {
       this.playerName = sanitizeDisplayName(urlName, this.characterKind);
     }
+    if (params.get('mode') === 'multiplayer') {
+      this.roomMode = 'multiplayer';
+    }
 
     this.duckFactory = createRubberDuckFactory();
     this.boy = createCharacterRig(this.characterKind, this.duckFactory);
@@ -454,12 +460,13 @@ export class RuinsGameEngine {
     this.player = this.createInitialPlayer();
     this.prevPlayerYaw = this.player.yaw;
 
-    // Seed offline AI companion immediately so solo play works seamlessly before/without server
+    // Seed offline AI companion when playing in AI mode before/without server
     this.ensureOfflineBotSynced();
 
     this.mpClient = new MultiplayerClient(
       {
         roomCode: this.roomCode,
+        roomMode: this.roomMode,
         name: this.playerName,
         character: this.characterKind,
         x: this.player.x,
@@ -478,6 +485,7 @@ export class RuinsGameEngine {
         onRoomInit: (msg) => {
           this.localPlayerId = msg.playerId;
           this.roomCode = msg.roomCode;
+          this.roomMode = msg.roomMode;
           this.winnerName = msg.winnerName;
           this.offlineBot = null;
           this.clearRemotePlayers();
@@ -490,6 +498,10 @@ export class RuinsGameEngine {
           for (const proj of msg.projectiles) {
             this.spawnVisualProjectile(proj);
           }
+          this.pushHudSnapshot(true);
+        },
+        onRoomModeChange: (roomMode) => {
+          this.roomMode = roomMode;
           this.pushHudSnapshot(true);
         },
         onPlayerJoined: (player) => {
@@ -707,6 +719,9 @@ export class RuinsGameEngine {
     this.jumpJustPressed = false;
     this.touchJumpHoldTimer = 0;
     this.interactJustPressed = false;
+    this.hasPointerSample = false;
+    this.mouseEdgeTurn = 0;
+    this.pendingThrowScreenPos = null;
     this.timer.reset();
 
     if (this.phase === 'title') {
@@ -742,6 +757,9 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
+    this.hasPointerSample = false;
+    this.mouseEdgeTurn = 0;
+    this.pendingThrowScreenPos = null;
     this.timer.reset();
     this.unlockAudio();
     this.audio.setPaused(false);
@@ -760,6 +778,9 @@ export class RuinsGameEngine {
     this.jumpJustPressed = false;
     this.touchJumpHoldTimer = 0;
     this.interactJustPressed = false;
+    this.hasPointerSample = false;
+    this.mouseEdgeTurn = 0;
+    this.pendingThrowScreenPos = null;
     this.timer.reset();
 
     if (this.mpConnected) {
@@ -878,12 +899,25 @@ export class RuinsGameEngine {
     this.pushHudSnapshot(true);
   }
 
-  public setRoom(roomCode: string, playerName?: string): void {
+  public setRoomMode(mode: RoomMode): void {
+    this.roomMode = mode;
+    if (this.mpConnected) {
+      this.mpClient.sendRoomMode(mode);
+    } else {
+      this.ensureOfflineBotSynced();
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public setRoom(roomCode: string, playerName?: string, roomMode?: RoomMode): void {
     const nextRoom = sanitizeRoomInput(roomCode);
     const nextName =
       playerName !== undefined
         ? sanitizeDisplayName(playerName, this.characterKind)
         : this.playerName;
+    if (roomMode) {
+      this.roomMode = roomMode;
+    }
     this.roomCode = nextRoom;
     this.playerName = nextName;
 
@@ -898,6 +932,7 @@ export class RuinsGameEngine {
 
     this.mpClient.joinRoom({
       roomCode: this.roomCode,
+      roomMode: this.roomMode,
       name: this.playerName,
       character: this.characterKind,
       x: this.player.x,
@@ -905,12 +940,22 @@ export class RuinsGameEngine {
       z: this.player.z,
       yaw: this.player.yaw,
     });
+    if (!this.mpConnected) {
+      this.ensureOfflineBotSynced();
+    }
     this.pushHudSnapshot(true);
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
+    if (document.querySelector('[data-testid="legal-modal"]')) {
+      return;
+    }
+
     const targetTag = (e.target as HTMLElement | null)?.tagName;
     if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
+      return;
+    }
+    if (this.phase !== 'playing' && (targetTag === 'BUTTON' || targetTag === 'A')) {
       return;
     }
 
@@ -957,9 +1002,6 @@ export class RuinsGameEngine {
       if (code === 'KeyE' || code === 'Enter' || code === 'KeyF') {
         this.interactJustPressed = true;
       }
-      if (code === 'KeyQ' || code === 'KeyG') {
-        this.throwJustPressed = true;
-      }
     }
 
     this.keysHeld.add(code);
@@ -975,42 +1017,77 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
-    this.draggingCamera = false;
+    this.hasPointerSample = false;
+    this.mouseEdgeTurn = 0;
+    this.pendingThrowScreenPos = null;
     this.timer.reset();
+  };
+
+  private handlePointerLeave = (): void => {
+    this.hasPointerSample = false;
+    this.mouseEdgeTurn = 0;
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (e.pointerType === 'touch' || this.phase !== 'playing') return;
     this.unlockAudio();
-    this.draggingCamera = true;
-    this.pointerDownX = e.clientX;
-    this.pointerDownY = e.clientY;
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
+    if (e.button === 0) {
+      if (
+        this.player.leftHandDucks + this.player.rightHandDucks > 0 &&
+        this.player.carriedStoneId === null
+      ) {
+        this.pendingThrowScreenPos = { x: e.clientX, y: e.clientY };
+        this.throwJustPressed = true;
+      } else {
+        this.handleTapWorld(e.clientX, e.clientY);
+      }
+    }
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch' || !this.draggingCamera || this.phase !== 'playing') return;
-    const dx = e.clientX - this.lastPointerX;
-    const dy = e.clientY - this.lastPointerY;
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
+    if (e.pointerType === 'touch' || this.phase !== 'playing') return;
 
-    this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0055);
-    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.004, 0.14, 0.78);
-  };
+    let dx = 0;
+    let dy = 0;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      dx = e.movementX;
+      dy = e.movementY;
+    } else {
+      if (!this.hasPointerSample) {
+        this.hasPointerSample = true;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        return;
+      }
+      dx = e.clientX - this.lastPointerX;
+      dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
 
-  private handlePointerUp = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch') return;
-    const wasClick =
-      this.draggingCamera &&
-      e.button === 0 &&
-      Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) < 6;
-    this.draggingCamera = false;
-    if (wasClick && this.phase === 'playing') {
-      const handledTap = this.handleTapWorld(e.clientX, e.clientY);
-      if (!handledTap && this.player.leftHandDucks + this.player.rightHandDucks > 0) {
-        this.throwJustPressed = true;
+    dx = THREE.MathUtils.clamp(dx, -42, 42);
+    dy = THREE.MathUtils.clamp(dy, -42, 42);
+
+    if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) {
+      this.lastMouseLookAt = this.elapsed;
+    }
+
+    this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0038);
+    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.0026, 0.14, 0.72);
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const nx = (e.clientX - rect.left) / rect.width;
+      const ny = (e.clientY - rect.top) / rect.height;
+      const inVerticalPlayBand = ny > 0.14 && ny < 0.88;
+      if (!inVerticalPlayBand) {
+        this.mouseEdgeTurn = 0;
+      } else if (nx < 0.14) {
+        this.mouseEdgeTurn = (0.14 - Math.max(0, nx)) / 0.14;
+      } else if (nx > 0.86) {
+        this.mouseEdgeTurn = -((Math.min(1, nx) - 0.86) / 0.14);
+      } else {
+        this.mouseEdgeTurn = 0;
       }
     }
   };
@@ -1023,7 +1100,9 @@ export class RuinsGameEngine {
     this.touchMoveY = 0;
     this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
-    this.draggingCamera = false;
+    this.hasPointerSample = false;
+    this.mouseEdgeTurn = 0;
+    this.pendingThrowScreenPos = null;
   };
 
   private handleContextRestored = (): void => {
@@ -1041,8 +1120,8 @@ export class RuinsGameEngine {
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('pointerleave', this.handlePointerLeave);
     window.addEventListener('pointermove', this.handlePointerMove);
-    window.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
     dom.addEventListener('webglcontextrestored', this.handleContextRestored);
   }
@@ -1198,9 +1277,20 @@ export class RuinsGameEngine {
       rawForward /= rawMag;
     }
 
-    // Cozy subtle camera turn assist when strafing left/right so exploring feels effortless
-    if (!this.draggingCamera && rawRight !== 0) {
-      this.cameraYaw = normalizeAngle(this.cameraYaw - rawRight * 0.32 * dt);
+    // Continuous effortless camera flow without holding any mouse button:
+    // 1) Smooth edge-turn when cursor glides near left/right edges
+    if (this.mouseEdgeTurn !== 0) {
+      this.cameraYaw = normalizeAngle(this.cameraYaw + this.mouseEdgeTurn * 1.45 * dt);
+    }
+
+    // 2) Auto-follow behind character movement when mouse isn't actively turning
+    const mouseIdle = this.elapsed - this.lastMouseLookAt > 0.45;
+    if (mouseIdle && this.mouseEdgeTurn === 0 && rawMag > 0.08 && rawForward >= -0.15) {
+      const followDiff = normalizeAngle(this.player.yaw - this.cameraYaw);
+      const followSpeed = rawRight !== 0 ? 1.85 : 1.25;
+      this.cameraYaw = normalizeAngle(
+        this.cameraYaw + followDiff * (1 - Math.exp(-followSpeed * dt)),
+      );
     }
 
     // Transform input relative to camera yaw
@@ -1509,11 +1599,28 @@ export class RuinsGameEngine {
     this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
     this.boy.triggerThrowAnim(hand);
 
-    // Throw toward camera aim direction (slightly pitched up for an intuitive grenade arc)
-    this.camera.getWorldDirection(_aimDir);
+    // Aim toward clicked cursor ray (or camera center when triggered from HUD/touch)
+    const throwPos = this.pendingThrowScreenPos;
+    this.pendingThrowScreenPos = null;
+    if (throwPos) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        _tapNdc.set(
+          ((throwPos.x - rect.left) / rect.width) * 2 - 1,
+          -((throwPos.y - rect.top) / rect.height) * 2 + 1,
+        );
+        _raycaster.setFromCamera(_tapNdc, this.camera);
+        _aimDir.copy(_raycaster.ray.direction);
+      } else {
+        this.camera.getWorldDirection(_aimDir);
+      }
+    } else {
+      this.camera.getWorldDirection(_aimDir);
+    }
+
     const flatYaw = Math.atan2(-_aimDir.x, -_aimDir.z);
     this.player.yaw = flatYaw;
-    _aimDir.y = THREE.MathUtils.clamp(_aimDir.y + 0.22, -0.25, 0.72);
+    _aimDir.y = THREE.MathUtils.clamp(_aimDir.y + 0.18, -0.22, 0.72);
     _aimDir.normalize();
 
     this.audio.playDuckThrow();
@@ -1595,7 +1702,7 @@ export class RuinsGameEngine {
       }
     }
 
-    const camDamp = 1 - Math.exp(-9.5 * dt);
+    const camDamp = 1 - Math.exp(-11.5 * dt);
     this.camera.position.lerp(_camDesired, camDamp);
 
     // Decaying trauma shake on heavy stone placements
@@ -1961,6 +2068,27 @@ export class RuinsGameEngine {
   }
 
   private ensureOfflineBotSynced(): void {
+    if (this.roomMode !== 'ai') {
+      if (this.offlineBot) {
+        if (this.offlineBot.carriedStoneId) {
+          const carried = this.stones.find((s) => s.id === this.offlineBot!.carriedStoneId);
+          if (carried) {
+            carried.carriedBy = null;
+            const vis = this.envAssets.stoneVisuals.get(carried.id);
+            if (vis) {
+              this.scene.add(vis.group);
+              vis.group.position.set(carried.x, carried.y, carried.z);
+              vis.group.scale.setScalar(1);
+              vis.highlightRing.visible = true;
+            }
+          }
+        }
+        this.removeRemotePlayer(this.offlineBot.id);
+        this.offlineBot = null;
+      }
+      return;
+    }
+
     const botChar: CharacterKind = this.characterKind === 'boy' ? 'girl' : 'boy';
     if (!this.offlineBot) {
       this.offlineBot = createBotAgentState(botChar, 'offline-bot');
@@ -2332,6 +2460,7 @@ export class RuinsGameEngine {
       this.characterKind,
       this.playerName,
       this.roomCode,
+      this.roomMode,
       this.mpConnected ? 1 : 0,
       this.player.hp,
       this.player.leftHandDucks,
@@ -2357,6 +2486,7 @@ export class RuinsGameEngine {
       character: this.characterKind,
       playerName: this.playerName,
       roomCode: this.roomCode,
+      roomMode: this.roomMode,
       playerCount: 1 + remoteList.length,
       connected: this.mpConnected,
       remotePlayers: remoteList,
@@ -2386,8 +2516,8 @@ export class RuinsGameEngine {
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('pointerleave', this.handlePointerLeave);
     window.removeEventListener('pointermove', this.handlePointerMove);
-    window.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
     dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 

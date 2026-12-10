@@ -32,6 +32,7 @@ import type {
   DuckEntity,
   DuckProjectile,
   RemotePlayerSnapshot,
+  RoomMode,
   StoneEntity,
 } from './src/game/types.ts';
 import {
@@ -52,6 +53,7 @@ interface ServerPlayer extends RemotePlayerSnapshot {
 
 interface GameRoom {
   code: string;
+  allowBot: boolean;
   stones: StoneEntity[];
   ducks: DuckEntity[];
   projectiles: DuckProjectile[];
@@ -86,6 +88,10 @@ function sanitizeName(raw: unknown, fallbackCharacter: CharacterKind): string {
 
 function sanitizeCharacter(raw: unknown): CharacterKind {
   return raw === 'girl' ? 'girl' : 'boy';
+}
+
+function sanitizeRoomMode(raw: unknown): RoomMode {
+  return raw === 'multiplayer' ? 'multiplayer' : 'ai';
 }
 
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
@@ -154,6 +160,7 @@ function getOrCreateRoom(rawCode: unknown): GameRoom {
   if (!room) {
     room = {
       code,
+      allowBot: true,
       stones: createInitialStones(),
       ducks: createInitialDucks(),
       projectiles: [],
@@ -255,7 +262,7 @@ function consumeDuckFromHands(actor: { leftHandDucks: number; rightHandDucks: nu
 }
 
 function syncRoomBot(room: GameRoom): void {
-  if (room.players.size === 1) {
+  if (room.allowBot && room.players.size === 1) {
     const soleHuman = room.players.values().next().value as ServerPlayer;
     const desiredChar: CharacterKind = soleHuman.character === 'boy' ? 'girl' : 'boy';
     if (!room.bot) {
@@ -325,7 +332,18 @@ export async function startServer(listenPort: number = PORT) {
   const app = express();
   app.disable('x-powered-by');
 
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
+    );
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     let playerCount = 0;
     for (const room of rooms.values()) {
       playerCount += room.players.size;
@@ -386,15 +404,25 @@ export async function startServer(listenPort: number = PORT) {
         const room = getOrCreateRoom(msg.roomCode);
         const character = sanitizeCharacter(msg.character);
         const name = sanitizeName(msg.name, character);
+        const requestedMode = typeof msg.roomMode === 'string' ? sanitizeRoomMode(msg.roomMode) : null;
 
         if (activePlayer) {
           if (activePlayer.roomCode === room.code) {
             activePlayer.character = character;
             activePlayer.name = name;
+            if (requestedMode !== null) {
+              room.allowBot = requestedMode === 'ai';
+              syncRoomBot(room);
+              broadcastRoom(room, { type: 'room:mode', roomMode: room.allowBot ? 'ai' : 'multiplayer' });
+            }
             broadcastRoom(room, { type: 'player:updated', player: serializePlayer(activePlayer) });
             return;
           }
           detachPlayerFromRoom(activePlayer);
+        }
+
+        if (room.players.size === 0 && requestedMode !== null) {
+          room.allowBot = requestedMode === 'ai';
         }
 
         const clamped = clampPlayCoordinates(
@@ -434,7 +462,7 @@ export async function startServer(listenPort: number = PORT) {
             existingPlayers.push(serializePlayer(p));
           }
         }
-        if (room.bot && room.players.size === 1) {
+        if (room.bot && room.allowBot && room.players.size === 1) {
           existingPlayers.push(serializeBot(room.bot));
         }
 
@@ -442,6 +470,7 @@ export async function startServer(listenPort: number = PORT) {
           type: 'room:init',
           playerId: activePlayer.id,
           roomCode: room.code,
+          roomMode: room.allowBot ? 'ai' : 'multiplayer',
           stones: room.stones,
           ducks: room.ducks,
           projectiles: room.projectiles,
@@ -498,6 +527,14 @@ export async function startServer(listenPort: number = PORT) {
           activePlayer.id,
         );
         syncRoomBot(room);
+        return;
+      }
+
+      if (type === 'room:mode') {
+        const nextMode = sanitizeRoomMode(msg.roomMode);
+        room.allowBot = nextMode === 'ai';
+        syncRoomBot(room);
+        broadcastRoom(room, { type: 'room:mode', roomMode: nextMode });
         return;
       }
 

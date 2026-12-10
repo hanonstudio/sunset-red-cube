@@ -4,11 +4,21 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { GameHud } from './components/GameHud';
+import { type LegalTab, LegalModal } from './components/LegalModal';
 import { PauseModal } from './components/PauseModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RuinsGameEngine } from './game/RuinsGameEngine';
-import type { CharacterKind, GamePhase, HudSnapshot } from './game/types';
+import type { CharacterKind, GamePhase, HudSnapshot, RoomMode } from './game/types';
+import {
+  clearAllLocalData,
+  type ConsentPreferences,
+  loadConsentPreferences,
+  loadFunctionalGamePrefs,
+  saveConsentPreferences,
+  saveFunctionalGamePrefs,
+} from './legal/consentStorage';
 
 function getInitialPhase(): GamePhase {
   if (typeof window !== 'undefined') {
@@ -35,6 +45,14 @@ function getInitialRoom(): string {
   return 'ruins';
 }
 
+function getInitialRoomMode(): RoomMode {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'multiplayer') return 'multiplayer';
+  }
+  return 'ai';
+}
+
 const initialChar = getInitialChar();
 
 const INITIAL_HUD: HudSnapshot = {
@@ -50,6 +68,7 @@ const INITIAL_HUD: HudSnapshot = {
   character: initialChar,
   playerName: initialChar === 'girl' ? 'Maya' : 'Leo',
   roomCode: getInitialRoom(),
+  roomMode: getInitialRoomMode(),
   playerCount: 1,
   connected: false,
   remotePlayers: [],
@@ -69,6 +88,8 @@ export default function App() {
   const engineRef = useRef<RuinsGameEngine | null>(null);
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [consent, setConsent] = useState<ConsentPreferences>(() => loadConsentPreferences());
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
 
   useEffect(() => {
     document.body.dataset.state = phase;
@@ -93,11 +114,51 @@ export default function App() {
     engineRef.current = engine;
     document.body.dataset.state = initialPhase;
 
+    // Apply optional saved preferences only if user previously opted in
+    const savedConsent = loadConsentPreferences();
+    const savedPrefs = loadFunctionalGamePrefs(savedConsent);
+    if (savedPrefs) {
+      const hasUrlChar =
+        typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('char');
+      if (!hasUrlChar && savedPrefs.character) {
+        engine.setCharacter(savedPrefs.character);
+      }
+      if (savedPrefs.muted) {
+        engine.toggleMute();
+      }
+    }
+
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  // Sync optional functional preferences only when user explicitly consented
+  useEffect(() => {
+    if (consent.decided && consent.functional) {
+      saveFunctionalGamePrefs(consent, {
+        character: hud.character,
+        muted: hud.muted,
+      });
+    }
+  }, [consent, hud.character, hud.muted]);
+
+  const handleSaveConsent = (functional: boolean) => {
+    const next = saveConsentPreferences(functional);
+    setConsent(next);
+    if (next.functional) {
+      saveFunctionalGamePrefs(next, {
+        character: hud.character,
+        muted: hud.muted,
+      });
+    }
+  };
+
+  const handleClearAllData = () => {
+    const reset = clearAllLocalData();
+    setConsent(reset);
+  };
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#d5eaf6]">
@@ -108,8 +169,10 @@ export default function App() {
         <TitleOverlay
           hud={hud}
           onSelectCharacter={(character, name) => engineRef.current?.setCharacter(character, name)}
-          onJoinRoom={(roomCode, name) => engineRef.current?.setRoom(roomCode, name)}
+          onSelectRoomMode={(mode) => engineRef.current?.setRoomMode(mode)}
+          onJoinRoom={(roomCode, name, mode) => engineRef.current?.setRoom(roomCode, name, mode)}
           onStart={() => engineRef.current?.startGame()}
+          onOpenLegal={(tab) => setLegalTab(tab)}
         />
       )}
 
@@ -121,6 +184,7 @@ export default function App() {
           onInteract={() => engineRef.current?.triggerInteractAction()}
           onThrowDuck={() => engineRef.current?.triggerThrowDuck()}
           onSwitchCharacter={(character) => engineRef.current?.setCharacter(character)}
+          onSelectRoomMode={(mode) => engineRef.current?.setRoomMode(mode)}
         />
       )}
 
@@ -131,9 +195,29 @@ export default function App() {
           onRestart={() => engineRef.current?.restartGame()}
           onTitle={() => engineRef.current?.returnToTitle()}
           onSelectCharacter={(character) => engineRef.current?.setCharacter(character)}
+          onSelectRoomMode={(mode) => engineRef.current?.setRoomMode(mode)}
           onJoinRoom={(roomCode) => engineRef.current?.setRoom(roomCode)}
+          onOpenLegal={(tab) => setLegalTab(tab)}
         />
       )}
+
+      {phase !== 'playing' && legalTab === null && (
+        <CookieConsentBanner
+          consent={consent}
+          onAcceptAll={() => handleSaveConsent(true)}
+          onEssentialOnly={() => handleSaveConsent(false)}
+          onOpenLegal={(tab) => setLegalTab(tab)}
+        />
+      )}
+
+      <LegalModal
+        isOpen={legalTab !== null}
+        initialTab={legalTab ?? 'privacy'}
+        consent={consent}
+        onClose={() => setLegalTab(null)}
+        onSaveConsent={handleSaveConsent}
+        onClearAllData={handleClearAllData}
+      />
     </main>
   );
 }

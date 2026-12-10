@@ -1,16 +1,18 @@
-import type { CharacterKind, DuckEntity, DuckProjectile, RemotePlayerSnapshot, StoneEntity } from './types';
+import type { CharacterKind, DuckEntity, DuckProjectile, RemotePlayerSnapshot, RoomMode, StoneEntity } from './types';
 
 export type ServerMessage =
   | {
       type: 'room:init';
       playerId: string;
       roomCode: string;
+      roomMode: RoomMode;
       stones: StoneEntity[];
       ducks: DuckEntity[];
       projectiles: DuckProjectile[];
       players: RemotePlayerSnapshot[];
       winnerName: string | null;
     }
+  | { type: 'room:mode'; roomMode: RoomMode }
   | { type: 'player:joined'; player: RemotePlayerSnapshot }
   | { type: 'player:updated'; player: RemotePlayerSnapshot }
   | { type: 'player:left'; playerId: string }
@@ -52,6 +54,7 @@ export type ServerMessage =
 export interface MultiplayerClientHandlers {
   onConnectionChange: (connected: boolean) => void;
   onRoomInit: (msg: Extract<ServerMessage, { type: 'room:init' }>) => void;
+  onRoomModeChange: (roomMode: RoomMode) => void;
   onPlayerJoined: (player: RemotePlayerSnapshot) => void;
   onPlayerUpdated: (player: RemotePlayerSnapshot) => void;
   onPlayerLeft: (playerId: string) => void;
@@ -73,6 +76,7 @@ export class MultiplayerClient {
   private reconnectDelayMs = 1000;
   private joinParams: {
     roomCode: string;
+    roomMode: RoomMode;
     name: string;
     character: CharacterKind;
     x: number;
@@ -84,6 +88,7 @@ export class MultiplayerClient {
   constructor(
     initialJoin: {
       roomCode: string;
+      roomMode: RoomMode;
       name: string;
       character: CharacterKind;
       x: number;
@@ -140,6 +145,9 @@ export class MultiplayerClient {
       switch (parsed.type) {
         case 'room:init':
           this.handlers.onRoomInit(parsed);
+          break;
+        case 'room:mode':
+          this.handlers.onRoomModeChange(parsed.roomMode);
           break;
         case 'player:joined':
           this.handlers.onPlayerJoined(parsed.player);
@@ -208,6 +216,7 @@ export class MultiplayerClient {
 
   public joinRoom(params: {
     roomCode: string;
+    roomMode: RoomMode;
     name: string;
     character: CharacterKind;
     x: number;
@@ -217,6 +226,11 @@ export class MultiplayerClient {
   }): void {
     this.joinParams = { ...params };
     this.sendRaw({ type: 'join', ...this.joinParams });
+  }
+
+  public sendRoomMode(roomMode: RoomMode): void {
+    this.joinParams.roomMode = roomMode;
+    this.sendRaw({ type: 'room:mode', roomMode });
   }
 
   public sendPlayerUpdate(snapshot: {
