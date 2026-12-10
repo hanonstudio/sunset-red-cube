@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canPlayerGrabDuck,
+  canPlayerGrabRedCube,
   computePlacementPreview,
   computeStackMetrics,
+  findDuckGrabCandidate,
   findPickupCandidate,
+  hasCoverBetween,
+  MAX_HP,
+  stepDuckProjectile,
   stepPlayerPhysics,
 } from './rules';
-import type { PlayerState, StoneEntity } from './types';
-import { createInitialStones, PLAYER_SPAWN, STONE_SIZE } from './worldLayout';
+import type { DuckProjectile, PlayerState, StoneEntity } from './types';
+import { createInitialDucks, createInitialStones, PLAYER_SPAWN, STONE_SIZE } from './worldLayout';
 
 function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
   return {
@@ -27,6 +33,9 @@ function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
     surface: 'stone',
     squashY: 1,
     squashXZ: 1,
+    hp: MAX_HP,
+    leftHandDucks: 0,
+    rightHandDucks: 0,
     ...overrides,
   };
 }
@@ -240,4 +249,146 @@ test('watchtower blocks walking through walls, allows standing on plinth, and ar
   }
   assert.ok(archWalker.z > 18.2, `Expected boy to walk cleanly under southern arch (z=${archWalker.z})`);
 });
+
+test('duck hand limits (max 2 per hand) and requiring both hands free for Red Cubes', () => {
+  const ducks = createInitialDucks();
+  assert.equal(ducks.length, 8);
+
+  const emptyPlayer = makePlayer({ x: ducks[0].x, y: 0, z: ducks[0].z + 1.0 });
+  assert.equal(canPlayerGrabRedCube(emptyPlayer), true);
+  assert.equal(canPlayerGrabDuck(emptyPlayer), true);
+  assert.equal(findDuckGrabCandidate(emptyPlayer, ducks)?.id, ducks[0].id);
+
+  // Holding 1 duck in left hand blocks grabbing a Red Cube, but allows grabbing more ducks up to 2 per hand
+  const holdingOne = makePlayer({ leftHandDucks: 1, rightHandDucks: 0 });
+  assert.equal(canPlayerGrabRedCube(holdingOne), false);
+  assert.equal(canPlayerGrabDuck(holdingOne), true);
+
+  // Holding 2 ducks in each hand (4 total) disallows grabbing any more ducks AND disallows Red Cube
+  const handsFull = makePlayer({ leftHandDucks: 2, rightHandDucks: 2 });
+  assert.equal(canPlayerGrabRedCube(handsFull), false);
+  assert.equal(canPlayerGrabDuck(handsFull), false);
+
+  // Carrying a Red Cube prevents grabbing pond ducks
+  const carryingCube = makePlayer({ carriedStoneId: 'stone-1', leftHandDucks: 0, rightHandDucks: 0 });
+  assert.equal(canPlayerGrabDuck(carryingCube), false);
+});
+
+test('thrown duck grenade hits opponent for 1 HP, or is blocked by placed red block, held red block shield, or stone building', () => {
+  // 1. Placed Red Block stops flying duck before reaching opponent behind it
+  const coverBlock = makeStone('cover-1', 0, 0, 2);
+  const projAtPlacedStone: DuckProjectile = {
+    id: 'p1',
+    ownerId: 'p-thrower',
+    x: 0,
+    y: 0.55,
+    z: 5,
+    vx: 0,
+    vy: 0,
+    vz: -18,
+    age: 0,
+  };
+  let impact1 = null;
+  for (let i = 0; i < 30; i++) {
+    const res = stepDuckProjectile(
+      projAtPlacedStone,
+      0.02,
+      [coverBlock],
+      [
+        { id: 'p-thrower', x: 0, y: 0, z: 6, yaw: 0, carriedStoneId: null },
+        { id: 'p-target', x: 0, y: 0, z: 0, yaw: Math.PI, carriedStoneId: null },
+      ],
+    );
+    if (res.impact) {
+      impact1 = res.impact;
+      break;
+    }
+  }
+  assert.equal(impact1?.hit, 'stone');
+
+  // 2. Carried Red Block shield held in front of defender stops incoming duck
+  const shieldStone: StoneEntity = { ...makeStone('shield-1', 0, 0, 0), carriedBy: 'p-target' };
+  const projAtShield: DuckProjectile = {
+    id: 'p2',
+    ownerId: 'p-thrower',
+    x: 0,
+    y: 0.72,
+    z: 3.5,
+    vx: 0,
+    vy: 0,
+    vz: -18,
+    age: 0,
+  };
+  let impact2 = null;
+  for (let i = 0; i < 30; i++) {
+    const res = stepDuckProjectile(
+      projAtShield,
+      0.02,
+      [shieldStone],
+      [
+        { id: 'p-thrower', x: 0, y: 0, z: 5, yaw: 0, carriedStoneId: null },
+        // Facing +Z (yaw = Math.PI) toward the thrower so held shield sits at z ≈ +0.66
+        { id: 'p-target', x: 0, y: 0, z: 0, yaw: Math.PI, carriedStoneId: shieldStone.id },
+      ],
+    );
+    if (res.impact) {
+      impact2 = res.impact;
+      break;
+    }
+  }
+  assert.equal(impact2?.hit, 'stone');
+
+  // 3. Stone building / watchtower collider stops flying ducks so players can hide behind buildings
+  assert.equal(hasCoverBetween(12.2, 0.9, -12.0, 12.2, 0.9, -22.0, []), true);
+  const projAtWatchtower: DuckProjectile = {
+    id: 'p3',
+    ownerId: 'p-thrower',
+    x: 12.2,
+    y: 1.0,
+    z: -12.5,
+    vx: 0,
+    vy: 0,
+    vz: -18,
+    age: 0,
+  };
+  let impact3 = null;
+  for (let i = 0; i < 30; i++) {
+    const res = stepDuckProjectile(projAtWatchtower, 0.02, [], [
+      { id: 'p-thrower', x: 12.2, y: 0, z: -12, yaw: 0, carriedStoneId: null },
+      { id: 'p-target', x: 12.2, y: 0, z: -22, yaw: Math.PI, carriedStoneId: null },
+    ]);
+    if (res.impact) {
+      impact3 = res.impact;
+      break;
+    }
+  }
+  assert.equal(impact3?.hit, 'building');
+
+  // 4. Direct unobstructed duck throw hits opponent player cleanly
+  const projDirect: DuckProjectile = {
+    id: 'p4',
+    ownerId: 'p-thrower',
+    x: 0,
+    y: 0.85,
+    z: 4,
+    vx: 0,
+    vy: 0,
+    vz: -18,
+    age: 0,
+  };
+  let impact4 = null;
+  for (let i = 0; i < 30; i++) {
+    const res = stepDuckProjectile(projDirect, 0.02, [], [
+      { id: 'p-thrower', x: 0, y: 0, z: 5, yaw: 0, carriedStoneId: null },
+      { id: 'p-target', x: 0, y: 0, z: 0, yaw: Math.PI, carriedStoneId: null },
+    ]);
+    if (res.impact) {
+      impact4 = res.impact;
+      break;
+    }
+  }
+  assert.equal(impact4?.hit, 'player');
+  assert.equal(impact4?.targetPlayerId, 'p-target');
+});
+
 

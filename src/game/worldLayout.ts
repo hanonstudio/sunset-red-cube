@@ -1,4 +1,4 @@
-import type { ColliderBox, PondZone, StoneEntity } from './types';
+import type { ColliderBox, DuckEntity, PondZone, StoneEntity } from './types.ts';
 
 export const WORLD_PLAY_RADIUS = 26;
 export const STONE_SIZE = 0.96;
@@ -269,8 +269,26 @@ export function createInitialStones(): StoneEntity[] {
   return specs.map((s) => ({
     ...s,
     discovered: false,
+    carriedBy: null,
     initialX: s.x,
     initialY: s.y,
     initialZ: s.z,
   }));
 }
+
+export function createInitialDucks(): DuckEntity[] {
+  const waterY = POND_ZONES[0]?.waterSurfaceY ?? 0.015;
+  return [
+    // Central lily reflecting pond (5 ducks)
+    { id: 'duck-1', x: -3.2, y: waterY, z: -4.2, yaw: 0.4, pondId: 'central-pond', active: true, respawnTimer: 0 },
+    { id: 'duck-2', x: 1.8, y: waterY, z: -3.8, yaw: -1.1, pondId: 'central-pond', active: true, respawnTimer: 0 },
+    { id: 'duck-3', x: -0.6, y: waterY, z: -2.0, yaw: 2.2, pondId: 'central-pond', active: true, respawnTimer: 0 },
+    { id: 'duck-4', x: 2.7, y: waterY, z: 0.2, yaw: 0.85, pondId: 'central-pond', active: true, respawnTimer: 0 },
+    { id: 'duck-5', x: -3.5, y: waterY, z: -0.3, yaw: -2.5, pondId: 'central-pond', active: true, respawnTimer: 0 },
+    // Western waterfall plunge pool (3 ducks)
+    { id: 'duck-6', x: -8.2, y: waterY, z: -8.8, yaw: 0.65, pondId: 'waterfall-pool', active: true, respawnTimer: 0 },
+    { id: 'duck-7', x: -10.8, y: waterY, z: -6.4, yaw: -0.9, pondId: 'waterfall-pool', active: true, respawnTimer: 0 },
+    { id: 'duck-8', x: -7.1, y: waterY, z: -5.1, yaw: 1.8, pondId: 'waterfall-pool', active: true, respawnTimer: 0 },
+  ];
+}
+

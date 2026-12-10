@@ -1,5 +1,7 @@
 export type GamePhase = 'title' | 'playing' | 'paused';
 
+export type CharacterKind = 'boy' | 'girl';
+
 export type SurfaceType = 'grass' | 'stone' | 'water' | 'redstone';
 
 export interface ColliderBox {
@@ -32,9 +34,54 @@ export interface StoneEntity {
   z: number;
   yaw: number;
   discovered: boolean;
+  carriedBy?: string | null;
   initialX: number;
   initialY: number;
   initialZ: number;
+}
+
+export interface DuckEntity {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pondId: string;
+  active: boolean;
+  respawnTimer?: number;
+}
+
+export interface DuckProjectile {
+  id: string;
+  ownerId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+}
+
+export interface RemotePlayerSnapshot {
+  id: string;
+  name: string;
+  character: CharacterKind;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  grounded: boolean;
+  carriedStoneId: string | null;
+  squashY: number;
+  squashXZ: number;
+  hp: number;
+  leftHandDucks: number;
+  rightHandDucks: number;
+  isBot?: boolean;
 }
 
 export interface PlacementPreview {
@@ -49,7 +96,7 @@ export interface PlacementPreview {
 }
 
 export interface InteractHint {
-  mode: 'none' | 'pickup' | 'place' | 'too_high' | 'blocked';
+  mode: 'none' | 'pickup' | 'place' | 'too_high' | 'blocked' | 'grab_duck' | 'hands_full';
   label: string;
   sublabel?: string;
 }
@@ -64,6 +111,21 @@ export interface HudSnapshot {
   cairnAchieved: boolean;
   muted: boolean;
   interactHint: InteractHint;
+  character: CharacterKind;
+  playerName: string;
+  roomCode: string;
+  playerCount: number;
+  connected: boolean;
+  remotePlayers: Array<{ id: string; name: string; character: CharacterKind; hp: number; isBot?: boolean }>;
+  hp: number;
+  maxHp: number;
+  leftHandDucks: number;
+  rightHandDucks: number;
+  opponentHp: number | null;
+  opponentName: string | null;
+  opponentIsBot: boolean;
+  winnerName: string | null;
+  ducksInPonds: number;
 }
 
 export interface PlayerState {
@@ -83,4 +145,7 @@ export interface PlayerState {
   surface: SurfaceType;
   squashY: number;
   squashXZ: number;
+  hp: number;
+  leftHandDucks: number;
+  rightHandDucks: number;
 }

@@ -1,8 +1,19 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  type BotAgentState,
+  createBotAgentState,
+  stepBotAgent,
+} from './aiController';
 import { RuinsAudioEngine } from './audio';
-import { createBoyCharacter, type BoyCharacterRig } from './boyCharacter';
+import { createCharacterRig, type BoyCharacterRig } from './boyCharacter';
+import {
+  createRubberDuckFactory,
+  DuckYellowTrailEffect,
+  type DuckAssetFactory,
+} from './duckModel';
 import { setupGestureControls, type GestureControlsHandle } from './gestureControls';
+import { MultiplayerClient } from './multiplayerClient';
 import { createOudMusicianNpc, type OudMusicianNpc } from './oudMusician';
 import {
   createContactShadowSystem,
@@ -10,18 +21,37 @@ import {
   type ContactShadowSystem,
 } from './shaders';
 import {
+  canPlayerGrabDuck,
+  canPlayerGrabRedCube,
   computePlacementPreview,
   computeStackMetrics,
   deriveInteractHint,
+  DUCK_THROW_SPEED,
+  DUCK_THROW_UP,
+  findDuckGrabCandidate,
   findPickupCandidate,
   getEnvironmentFloorAt,
+  hasStoneOnTop,
+  MAX_DUCKS_PER_HAND,
+  MAX_HP,
   normalizeAngle,
+  stepDuckProjectile,
   stepPlayerPhysics,
 } from './rules';
 import { buildRuinsEnvironment, type RuinsSceneAssets } from './ruinsEnvironment';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
-import type { GamePhase, HudSnapshot, PlayerState, StoneEntity } from './types';
+import type {
+  CharacterKind,
+  DuckEntity,
+  DuckProjectile,
+  GamePhase,
+  HudSnapshot,
+  PlayerState,
+  RemotePlayerSnapshot,
+  StoneEntity,
+} from './types';
 import {
+  createInitialDucks,
   createInitialStones,
   OUD_MUSICIAN_SPOT,
   PLAYER_SPAWN,
@@ -42,11 +72,114 @@ const _raycaster = new THREE.Raycaster();
 const _tapNdc = new THREE.Vector2();
 const _camRight = new THREE.Vector3();
 const _spatialOffset = new THREE.Vector3();
+const _projWorldPos = new THREE.Vector3();
+const _aimDir = new THREE.Vector3();
 const COURTYARD_TREE_SPOTS = [
   { x: 8.0, z: 12.0 },
   { x: -9.2, z: 13.4 },
   { x: 12.0, z: -10.0 },
 ];
+
+interface DuckVisual {
+  group: THREE.Group;
+  hitMesh: THREE.Mesh;
+  ring: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+}
+
+interface ProjectileVisual {
+  data: DuckProjectile;
+  mesh: THREE.Group;
+  trail: DuckYellowTrailEffect;
+  spinRate: number;
+}
+
+interface RemotePlayerActor {
+  snapshot: RemotePlayerSnapshot;
+  rig: BoyCharacterRig;
+  shadow: AttachedContactShadow;
+  nameplate: THREE.Sprite;
+  nameplateTex: THREE.CanvasTexture;
+  nameplateMat: THREE.SpriteMaterial;
+  lastNameplateLabel: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  walkDistance: number;
+  turnRate: number;
+  justLandedTimer: number;
+  prevGrounded: boolean;
+}
+
+function sanitizeRoomInput(raw: string): string {
+  const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16);
+  return cleaned || 'ruins';
+}
+
+function sanitizeDisplayName(raw: string, fallbackChar: CharacterKind): string {
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 16);
+  return cleaned || (fallbackChar === 'girl' ? 'Maya' : 'Leo');
+}
+
+function createNameplateSprite(name: string, character: CharacterKind, hp = MAX_HP): {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+  material: THREE.SpriteMaterial;
+  label: string;
+} {
+  const label = `${name} · ${hp} HP`;
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 68;
+  const ctx = canvas.getContext('2d')!;
+  drawNameplateCanvas(ctx, canvas.width, canvas.height, label, character);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.position.set(0, 1.72, 0);
+  sprite.scale.set(1.5, 0.32, 1);
+  return { sprite, texture, material, label };
+}
+
+function drawNameplateCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  label: string,
+  character: CharacterKind,
+): void {
+  ctx.clearRect(0, 0, width, height);
+  ctx.font = 'bold 24px "Plus Jakarta Sans", system-ui, sans-serif';
+  const textWidth = Math.min(280, Math.ceil(ctx.measureText(label).width));
+  const boxW = Math.max(96, textWidth + 30);
+  const boxH = 42;
+  const boxX = (width - boxW) * 0.5;
+  const boxY = (height - boxH) * 0.5;
+
+  ctx.fillStyle = character === 'girl' ? 'rgba(255, 245, 224, 0.94)' : 'rgba(247, 238, 220, 0.94)';
+  ctx.strokeStyle = character === 'girl' ? '#c96525' : '#3a495e';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#253244';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, width * 0.5, height * 0.5 + 1, 270);
+}
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -77,11 +210,18 @@ export class RuinsGameEngine {
   private textures: ProceduralTextureSet;
   private envAssets: RuinsSceneAssets;
   private boy: BoyCharacterRig;
+  private duckFactory: DuckAssetFactory;
   private oudMusician: OudMusicianNpc;
   private contactShadowSystem: ContactShadowSystem;
   private boyShadow: AttachedContactShadow;
   private oudShadow: AttachedContactShadow;
   private stoneShadows = new Map<string, AttachedContactShadow>();
+  private ducks: DuckEntity[] = [];
+  private duckVisuals = new Map<string, DuckVisual>();
+  private projectiles = new Map<string, ProjectileVisual>();
+  private offlineBot: BotAgentState | null = null;
+  private winnerName: string | null = null;
+  private offlineResetTimer = 0;
   private audio: RuinsAudioEngine;
   private audioListener: THREE.AudioListener;
   private playerAudioAnchor: THREE.Object3D;
@@ -92,15 +232,29 @@ export class RuinsGameEngine {
   private stones: StoneEntity[] = [];
   private player: PlayerState;
 
+  private characterKind: CharacterKind = 'boy';
+  private playerName = 'Leo';
+  private roomCode = 'ruins';
+  private localPlayerId: string | null = null;
+  private mpConnected = false;
+  private mpClient: MultiplayerClient;
+  private remotePlayers = new Map<string, RemotePlayerActor>();
+  private netSyncTimer = 0;
+  private lastSentCarryId: string | null = null;
+  private lastSentGrounded = true;
+
   private keysHeld = new Set<string>();
   private jumpJustPressed = false;
   private touchJumpHoldTimer = 0;
   private interactJustPressed = false;
+  private throwJustPressed = false;
   private touchMoveX = 0;
   private touchMoveY = 0;
   private gestureControls: GestureControlsHandle | null = null;
   private tapRaycastTargets: THREE.Object3D[] = [];
   private draggingCamera = false;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -215,8 +369,27 @@ export class RuinsGameEngine {
       this.stones.map((s) => s.id),
     );
 
-    this.boy = createBoyCharacter();
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('char') === 'girl') {
+      this.characterKind = 'girl';
+      this.playerName = 'Maya';
+    }
+    const urlRoom = params.get('room');
+    if (urlRoom) {
+      this.roomCode = sanitizeRoomInput(urlRoom);
+    }
+    const urlName = params.get('name');
+    if (urlName) {
+      this.playerName = sanitizeDisplayName(urlName, this.characterKind);
+    }
+
+    this.duckFactory = createRubberDuckFactory();
+    this.boy = createCharacterRig(this.characterKind, this.duckFactory);
     this.scene.add(this.boy.root);
+
+    // Spawn floating rubber ducks across both ponds
+    this.ducks = createInitialDucks();
+    this.initDuckVisuals();
 
     // Attach single THREE.AudioListener to player root (at ear height, rotated to camera view)
     this.audioListener = new THREE.AudioListener();
@@ -280,6 +453,132 @@ export class RuinsGameEngine {
 
     this.player = this.createInitialPlayer();
     this.prevPlayerYaw = this.player.yaw;
+
+    // Seed offline AI companion immediately so solo play works seamlessly before/without server
+    this.ensureOfflineBotSynced();
+
+    this.mpClient = new MultiplayerClient(
+      {
+        roomCode: this.roomCode,
+        name: this.playerName,
+        character: this.characterKind,
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        yaw: this.player.yaw,
+      },
+      {
+        onConnectionChange: (connected) => {
+          this.mpConnected = connected;
+          if (!connected) {
+            this.ensureOfflineBotSynced();
+          }
+          this.pushHudSnapshot(true);
+        },
+        onRoomInit: (msg) => {
+          this.localPlayerId = msg.playerId;
+          this.roomCode = msg.roomCode;
+          this.winnerName = msg.winnerName;
+          this.offlineBot = null;
+          this.clearRemotePlayers();
+          this.clearAllProjectiles();
+          for (const p of msg.players) {
+            this.upsertRemotePlayer(p);
+          }
+          this.applyServerStones(msg.stones);
+          this.applyServerDucks(msg.ducks);
+          for (const proj of msg.projectiles) {
+            this.spawnVisualProjectile(proj);
+          }
+          this.pushHudSnapshot(true);
+        },
+        onPlayerJoined: (player) => {
+          if (player.id === this.localPlayerId) return;
+          this.upsertRemotePlayer(player);
+          this.pushHudSnapshot(true);
+        },
+        onPlayerUpdated: (player) => {
+          if (player.id === this.localPlayerId) {
+            this.player.hp = player.hp;
+            this.player.leftHandDucks = player.leftHandDucks;
+            this.player.rightHandDucks = player.rightHandDucks;
+            this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
+            this.pushHudSnapshot(false);
+            return;
+          }
+          this.upsertRemotePlayer(player);
+        },
+        onPlayerLeft: (playerId) => {
+          this.removeRemotePlayer(playerId);
+          this.pushHudSnapshot(true);
+        },
+        onStoneUpdated: (stone) => {
+          this.applySingleServerStone(stone);
+          this.pushHudSnapshot(true);
+        },
+        onStonesReset: (stones) => {
+          this.applyServerStones(stones);
+          this.prevTallestStack = 1;
+          this.cairnNotified = false;
+          this.pushHudSnapshot(true);
+        },
+        onDucksSync: (ducks) => {
+          this.applyServerDucks(ducks);
+          this.pushHudSnapshot(false);
+        },
+        onProjectileSpawned: (msg) => {
+          this.spawnVisualProjectile(msg.projectile);
+          if (msg.throwerId === this.localPlayerId) {
+            this.boy.triggerThrowAnim(msg.hand);
+          } else {
+            const remote = this.remotePlayers.get(msg.throwerId);
+            remote?.rig.triggerThrowAnim(msg.hand);
+            this.audio.playDuckThrow();
+          }
+        },
+        onProjectileImpact: (msg) => {
+          this.handleVisualProjectileImpact(msg.id, msg.hit, msg.x, msg.y, msg.z, msg.targetPlayerId);
+          if (msg.targetPlayerId === this.localPlayerId && typeof msg.targetHp === 'number') {
+            this.player.hp = msg.targetHp;
+          } else if (msg.targetPlayerId && typeof msg.targetHp === 'number') {
+            const remote = this.remotePlayers.get(msg.targetPlayerId);
+            if (remote) {
+              remote.snapshot.hp = msg.targetHp;
+              this.refreshRemoteNameplate(remote);
+            }
+          }
+          this.pushHudSnapshot(true);
+        },
+        onRoundOver: (msg) => {
+          this.winnerName = msg.winnerName;
+          this.audio.playCairnCelebration();
+          this.pushHudSnapshot(true);
+        },
+        onRoundReset: (msg) => {
+          this.winnerName = null;
+          this.clearAllProjectiles();
+          this.player.hp = MAX_HP;
+          this.player.leftHandDucks = 0;
+          this.player.rightHandDucks = 0;
+          this.player.carriedStoneId = null;
+          this.boy.updateHeldDucks(0, 0);
+          this.applyServerStones(msg.stones);
+          this.applyServerDucks(msg.ducks);
+          for (const p of msg.players) {
+            if (p.id !== this.localPlayerId) {
+              this.upsertRemotePlayer(p);
+            }
+          }
+          this.pushHudSnapshot(true);
+        },
+        onActionRejected: (msg) => {
+          this.player.carriedStoneId = msg.carriedStoneId;
+          this.applyServerStones(msg.stones);
+          this.pushHudSnapshot(true);
+        },
+      },
+    );
+
     this.syncVisuals(0);
     this.snapCameraForPhase();
 
@@ -366,6 +665,9 @@ export class RuinsGameEngine {
       surface: 'stone',
       squashY: 1,
       squashXZ: 1,
+      hp: MAX_HP,
+      leftHandDucks: 0,
+      rightHandDucks: 0,
     };
   }
 
@@ -460,20 +762,33 @@ export class RuinsGameEngine {
     this.interactJustPressed = false;
     this.timer.reset();
 
-    // Reset stones back into scene root and initial positions
-    for (const s of this.stones) {
-      const vis = this.envAssets.stoneVisuals.get(s.id);
-      if (vis && vis.group.parent !== this.scene) {
-        this.scene.add(vis.group);
+    if (this.mpConnected) {
+      this.mpClient.sendResetRound();
+    } else {
+      // Reset stones, pond ducks, HP, and offline bot locally
+      this.winnerName = null;
+      this.offlineResetTimer = 0;
+      this.clearAllProjectiles();
+      for (const s of this.stones) {
+        const vis = this.envAssets.stoneVisuals.get(s.id);
+        if (vis && vis.group.parent !== this.scene) {
+          this.scene.add(vis.group);
+        }
+        s.x = s.initialX;
+        s.y = s.initialY;
+        s.z = s.initialZ;
+        s.carriedBy = null;
+        s.discovered = false;
       }
-      s.x = s.initialX;
-      s.y = s.initialY;
-      s.z = s.initialZ;
-      s.discovered = false;
+      this.ducks = createInitialDucks();
+      this.applyServerDucks(this.ducks);
+      this.offlineBot = null;
+      this.ensureOfflineBotSynced();
+      this.sunLight.shadow.needsUpdate = true;
     }
-    this.sunLight.shadow.needsUpdate = true;
 
     this.player = this.createInitialPlayer();
+    this.boy.updateHeldDucks(0, 0);
     this.cameraYaw = 0;
     this.justLandedTimer = 0;
     this.prevTallestStack = 1;
@@ -508,7 +823,97 @@ export class RuinsGameEngine {
     }
   }
 
+  public triggerThrowDuck(): void {
+    if (this.phase === 'playing') {
+      this.throwJustPressed = true;
+    }
+  }
+
+  public setCharacter(character: CharacterKind, name?: string): void {
+    const nextName =
+      name !== undefined
+        ? sanitizeDisplayName(name, character)
+        : this.playerName === 'Leo' || this.playerName === 'Maya'
+          ? character === 'girl'
+            ? 'Maya'
+            : 'Leo'
+          : this.playerName;
+
+    const characterChanged = character !== this.characterKind;
+    this.characterKind = character;
+    this.playerName = nextName;
+
+    if (characterChanged) {
+      const carriedId = this.player.carriedStoneId;
+      const carriedVis = carriedId ? this.envAssets.stoneVisuals.get(carriedId) : undefined;
+      if (carriedVis && carriedVis.group.parent === this.boy.carryAnchor) {
+        this.scene.add(carriedVis.group);
+      }
+
+      this.boy.root.remove(this.playerAudioAnchor);
+      this.boyShadow.dispose();
+      this.scene.remove(this.boy.root);
+      this.boy.dispose();
+
+      this.boy = createCharacterRig(this.characterKind, this.duckFactory);
+      this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
+      this.boy.root.position.set(this.player.x, this.player.y, this.player.z);
+      this.boy.root.rotation.y = this.player.yaw;
+      this.boy.root.add(this.playerAudioAnchor);
+      this.scene.add(this.boy.root);
+      this.boyShadow = this.contactShadowSystem.attachShadow(this.boy.root, { radius: 1.08 });
+
+      if (carriedVis) {
+        this.boy.carryAnchor.add(carriedVis.group);
+        carriedVis.group.position.set(0, -STONE_SIZE * 0.45, 0);
+        carriedVis.group.rotation.set(0, 0, 0);
+        carriedVis.group.scale.setScalar(0.62);
+      }
+      if (!this.mpConnected) {
+        this.ensureOfflineBotSynced();
+      }
+    }
+
+    this.mpClient.sendCharacterChange(this.characterKind, this.playerName);
+    this.pushHudSnapshot(true);
+  }
+
+  public setRoom(roomCode: string, playerName?: string): void {
+    const nextRoom = sanitizeRoomInput(roomCode);
+    const nextName =
+      playerName !== undefined
+        ? sanitizeDisplayName(playerName, this.characterKind)
+        : this.playerName;
+    this.roomCode = nextRoom;
+    this.playerName = nextName;
+
+    if (this.player.carriedStoneId) {
+      const vis = this.envAssets.stoneVisuals.get(this.player.carriedStoneId);
+      if (vis) {
+        this.scene.add(vis.group);
+        vis.group.scale.setScalar(1);
+      }
+      this.player.carriedStoneId = null;
+    }
+
+    this.mpClient.joinRoom({
+      roomCode: this.roomCode,
+      name: this.playerName,
+      character: this.characterKind,
+      x: this.player.x,
+      y: this.player.y,
+      z: this.player.z,
+      yaw: this.player.yaw,
+    });
+    this.pushHudSnapshot(true);
+  }
+
   private handleKeyDown = (e: KeyboardEvent): void => {
+    const targetTag = (e.target as HTMLElement | null)?.tagName;
+    if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
+      return;
+    }
+
     const code = e.code;
 
     if (
@@ -552,6 +957,9 @@ export class RuinsGameEngine {
       if (code === 'KeyE' || code === 'Enter' || code === 'KeyF') {
         this.interactJustPressed = true;
       }
+      if (code === 'KeyQ' || code === 'KeyG') {
+        this.throwJustPressed = true;
+      }
     }
 
     this.keysHeld.add(code);
@@ -575,6 +983,8 @@ export class RuinsGameEngine {
     if (e.pointerType === 'touch' || this.phase !== 'playing') return;
     this.unlockAudio();
     this.draggingCamera = true;
+    this.pointerDownX = e.clientX;
+    this.pointerDownY = e.clientY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
@@ -592,7 +1002,17 @@ export class RuinsGameEngine {
 
   private handlePointerUp = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') return;
+    const wasClick =
+      this.draggingCamera &&
+      e.button === 0 &&
+      Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) < 6;
     this.draggingCamera = false;
+    if (wasClick && this.phase === 'playing') {
+      const handledTap = this.handleTapWorld(e.clientX, e.clientY);
+      if (!handledTap && this.player.leftHandDucks + this.player.rightHandDucks > 0) {
+        this.throwJustPressed = true;
+      }
+    }
   };
 
   private handleContextLost = (e: Event): void => {
@@ -834,10 +1254,47 @@ export class RuinsGameEngine {
       this.stepAccum = this.player.walkDistance;
     }
 
-    // Handle Stone Pick Up / Place / Stack edge trigger
+    // Handle Stone / Duck Pick Up & Place edge trigger
     if (this.interactJustPressed) {
       this.interactJustPressed = false;
       this.handleInteract();
+    }
+
+    // Handle Duck Grenade Throw edge trigger
+    if (this.throwJustPressed) {
+      this.throwJustPressed = false;
+      this.handleThrowDuck();
+    }
+
+    // Step active flying duck projectiles + yellow glowing trail ribbons
+    this.stepVisualProjectiles(dt);
+
+    // Offline fallback simulation when running without WebSocket server
+    if (!this.mpConnected) {
+      this.stepOfflineSimulation(dt);
+    }
+
+    // Throttled multiplayer state broadcast (~20Hz + immediate on jump/land/carry state edge)
+    this.netSyncTimer += dt;
+    const edgeChanged =
+      this.player.carriedStoneId !== this.lastSentCarryId ||
+      this.player.grounded !== this.lastSentGrounded;
+    if (this.mpConnected && (edgeChanged || this.netSyncTimer >= 0.05)) {
+      this.netSyncTimer = 0;
+      this.lastSentCarryId = this.player.carriedStoneId;
+      this.lastSentGrounded = this.player.grounded;
+      this.mpClient.sendPlayerUpdate({
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        yaw: this.player.yaw,
+        vx: this.player.vx,
+        vy: this.player.vy,
+        vz: this.player.vz,
+        grounded: this.player.grounded,
+        squashY: this.player.squashY,
+        squashXZ: this.player.squashXZ,
+      });
     }
   }
 
@@ -858,6 +1315,28 @@ export class RuinsGameEngine {
     this.tapRaycastTargets.length = 0;
 
     if (this.player.carriedStoneId === null) {
+      // 1. Check tapped pond ducks first
+      for (const d of this.ducks) {
+        if (!d.active) continue;
+        const dv = this.duckVisuals.get(d.id);
+        if (dv) this.tapRaycastTargets.push(dv.hitMesh);
+      }
+      const duckHits = _raycaster.intersectObjects(this.tapRaycastTargets, false);
+      if (duckHits.length > 0) {
+        const hitObj = duckHits[0].object;
+        for (const [id, dv] of this.duckVisuals) {
+          if (dv.hitMesh === hitObj) {
+            const candidate = findDuckGrabCandidate(this.player, this.ducks);
+            if (candidate && candidate.id === id) {
+              this.handleInteract();
+              return true;
+            }
+          }
+        }
+      }
+
+      // 2. Otherwise check tapped Red Cubes
+      this.tapRaycastTargets.length = 0;
       for (const s of this.stones) {
         const vis = this.envAssets.stoneVisuals.get(s.id);
         if (vis) this.tapRaycastTargets.push(vis.cubeMesh);
@@ -904,10 +1383,40 @@ export class RuinsGameEngine {
 
   private handleInteract(): void {
     if (this.player.carriedStoneId === null) {
+      // 1. Prioritize grabbing a pond duck when near pond and hand slots (<2 per hand) are free
+      const duckCandidate = findDuckGrabCandidate(this.player, this.ducks);
+      if (duckCandidate && canPlayerGrabDuck(this.player)) {
+        if (this.player.leftHandDucks <= this.player.rightHandDucks && this.player.leftHandDucks < MAX_DUCKS_PER_HAND) {
+          this.player.leftHandDucks += 1;
+        } else if (this.player.rightHandDucks < MAX_DUCKS_PER_HAND) {
+          this.player.rightHandDucks += 1;
+        } else {
+          this.player.leftHandDucks += 1;
+        }
+        duckCandidate.active = false;
+        duckCandidate.respawnTimer = 7.5;
+        this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
+        this.applyServerDucks(this.ducks);
+        if (this.mpConnected) {
+          this.mpClient.sendGrabDuck(duckCandidate.id, this.player.x, this.player.y, this.player.z);
+        }
+        this.audio.playDuckSqueak();
+        this.envAssets.spawnBurst(duckCandidate.x, duckCandidate.y + 0.25, duckCandidate.z, 0xffe46b, 6, 2.0);
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      // 2. Otherwise pick up Red Cube ONLY if both hands are completely free of ducks
       const candidate = findPickupCandidate(this.player, this.stones);
       if (!candidate) return;
+      if (!canPlayerGrabRedCube(this.player)) {
+        this.audio.playDuckBlock();
+        this.pushHudSnapshot(true);
+        return;
+      }
 
       this.player.carriedStoneId = candidate.id;
+      candidate.carriedBy = this.localPlayerId ?? 'local';
       candidate.discovered = true;
       const vis = this.envAssets.stoneVisuals.get(candidate.id);
       if (vis) {
@@ -916,6 +1425,10 @@ export class RuinsGameEngine {
         vis.group.rotation.set(0, 0, 0);
         vis.group.scale.setScalar(0.62);
         vis.highlightRing.visible = false;
+      }
+
+      if (this.mpConnected) {
+        this.mpClient.sendPickupStone(candidate.id, this.player.x, this.player.y, this.player.z);
       }
 
       this.audio.playPickupStone();
@@ -938,6 +1451,7 @@ export class RuinsGameEngine {
     carried.y = preview.y;
     carried.z = preview.z;
     carried.yaw = preview.isStacking ? 0 : this.player.yaw;
+    carried.carriedBy = null;
     this.player.carriedStoneId = null;
 
     const vis = this.envAssets.stoneVisuals.get(carried.id);
@@ -949,6 +1463,10 @@ export class RuinsGameEngine {
       vis.highlightRing.visible = true;
     }
     this.sunLight.shadow.needsUpdate = true;
+
+    if (this.mpConnected) {
+      this.mpClient.sendPlaceStone(carried.id, this.player.x, this.player.y, this.player.z, this.player.yaw);
+    }
 
     this.audio.playPlaceStone(preview.stackLevel);
     this.trauma = Math.min(1, this.trauma + (preview.isStacking ? 0.22 : 0.14));
@@ -968,6 +1486,61 @@ export class RuinsGameEngine {
       this.audio.playCairnCelebration();
     }
     this.prevTallestStack = Math.max(this.prevTallestStack, metrics.tallestStack);
+    this.pushHudSnapshot(true);
+  }
+
+  private handleThrowDuck(): void {
+    if (this.winnerName) return;
+    if (this.player.carriedStoneId !== null) return;
+    const total = this.player.leftHandDucks + this.player.rightHandDucks;
+    if (total <= 0) return;
+
+    let hand: 'left' | 'right' = 'left';
+    if (this.player.leftHandDucks >= this.player.rightHandDucks && this.player.leftHandDucks > 0) {
+      this.player.leftHandDucks -= 1;
+      hand = 'left';
+    } else if (this.player.rightHandDucks > 0) {
+      this.player.rightHandDucks -= 1;
+      hand = 'right';
+    } else {
+      this.player.leftHandDucks -= 1;
+    }
+
+    this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
+    this.boy.triggerThrowAnim(hand);
+
+    // Throw toward camera aim direction (slightly pitched up for an intuitive grenade arc)
+    this.camera.getWorldDirection(_aimDir);
+    const flatYaw = Math.atan2(-_aimDir.x, -_aimDir.z);
+    this.player.yaw = flatYaw;
+    _aimDir.y = THREE.MathUtils.clamp(_aimDir.y + 0.22, -0.25, 0.72);
+    _aimDir.normalize();
+
+    this.audio.playDuckThrow();
+
+    if (this.mpConnected) {
+      this.mpClient.sendThrowDuck(
+        _aimDir.x,
+        _aimDir.y,
+        _aimDir.z,
+        this.player.x,
+        this.player.y,
+        this.player.z,
+      );
+    } else {
+      const proj: DuckProjectile = {
+        id: `local-proj-${Date.now()}-${Math.random()}`,
+        ownerId: 'local',
+        x: this.player.x + _aimDir.x * 0.45,
+        y: this.player.y + 1.05,
+        z: this.player.z + _aimDir.z * 0.45,
+        vx: _aimDir.x * DUCK_THROW_SPEED,
+        vy: _aimDir.y * DUCK_THROW_SPEED + DUCK_THROW_UP * 0.35,
+        vz: _aimDir.z * DUCK_THROW_SPEED,
+        age: 0,
+      };
+      this.spawnVisualProjectile(proj);
+    }
     this.pushHudSnapshot(true);
   }
 
@@ -1089,17 +1662,89 @@ export class RuinsGameEngine {
     const boyGroundY = this.getShadowSupportY(this.player.x, this.player.z, this.player.y, null);
     this.boyShadow.update(boyGroundY);
 
+    // Smoothly interpolate & animate all remote multiplayer companions
+    for (const remote of this.remotePlayers.values()) {
+      const interp = 1 - Math.exp(-13 * safeDt);
+      const prevRx = remote.x;
+      const prevRz = remote.z;
+      remote.x = THREE.MathUtils.lerp(remote.x, remote.snapshot.x, interp);
+      remote.y = THREE.MathUtils.lerp(remote.y, remote.snapshot.y, interp);
+      remote.z = THREE.MathUtils.lerp(remote.z, remote.snapshot.z, interp);
+
+      const rYawDiff = normalizeAngle(remote.snapshot.yaw - remote.yaw);
+      remote.yaw = normalizeAngle(remote.yaw + rYawDiff * interp);
+      remote.turnRate = THREE.MathUtils.damp(remote.turnRate, rYawDiff / safeDt, 10, safeDt);
+
+      const stepDist = Math.hypot(remote.x - prevRx, remote.z - prevRz);
+      if (remote.snapshot.grounded) {
+        remote.walkDistance += stepDist;
+      }
+      if (!remote.prevGrounded && remote.snapshot.grounded) {
+        remote.justLandedTimer = 0.22;
+      } else {
+        remote.justLandedTimer = Math.max(0, remote.justLandedTimer - safeDt);
+      }
+      remote.prevGrounded = remote.snapshot.grounded;
+
+      remote.rig.root.position.set(remote.x, remote.y, remote.z);
+      remote.rig.root.rotation.y = remote.yaw;
+      remote.rig.updateHeldDucks(remote.snapshot.leftHandDucks ?? 0, remote.snapshot.rightHandDucks ?? 0);
+      remote.rig.updateAnimation({
+        dt: safeDt,
+        elapsed: this.elapsed,
+        speed: Math.hypot(remote.snapshot.vx, remote.snapshot.vz),
+        walkDistance: remote.walkDistance,
+        grounded: remote.snapshot.grounded,
+        carrying: remote.snapshot.carriedStoneId !== null,
+        squashY: remote.snapshot.squashY,
+        squashXZ: remote.snapshot.squashXZ,
+        vy: remote.snapshot.vy,
+        turnRate: remote.turnRate,
+        justLanded: remote.justLandedTimer > 0,
+        isNearCube: false,
+        lookTargetPos: null,
+      });
+
+      const remoteGroundY = this.getShadowSupportY(remote.x, remote.z, remote.y, null);
+      remote.shadow.update(remoteGroundY);
+    }
+
+    // Animate bobbing rubber ducks in ponds and highlight grab candidate
+    const duckCandidate = this.phase === 'playing' ? findDuckGrabCandidate(this.player, this.ducks) : null;
+    for (const d of this.ducks) {
+      const dv = this.duckVisuals.get(d.id);
+      if (!dv) continue;
+      dv.group.visible = d.active;
+      if (!d.active) continue;
+      const bob = Math.sin(this.elapsed * 2.6 + d.x * 1.3 + d.z * 0.9) * 0.025;
+      const tilt = Math.cos(this.elapsed * 2.1 + d.z) * 0.06;
+      dv.group.position.set(d.x, d.y + bob, d.z);
+      dv.group.rotation.set(tilt, d.yaw + Math.sin(this.elapsed * 0.9 + d.x) * 0.14, 0);
+      const isDuckTarget = duckCandidate?.id === d.id;
+      dv.ringMat.opacity = isDuckTarget ? 0.65 + Math.sin(this.elapsed * 5) * 0.2 : 0.0;
+      dv.ring.scale.setScalar(isDuckTarget ? 1.0 + Math.sin(this.elapsed * 4) * 0.08 : 1.0);
+    }
+
     // Highlight nearest pickupable stone, position stone meshes & update grounded stone shadows
     for (const s of this.stones) {
       const stoneShadow = this.stoneShadows.get(s.id);
-      if (s.id === this.player.carriedStoneId) {
+      if (s.id === this.player.carriedStoneId || Boolean(s.carriedBy)) {
         if (stoneShadow) stoneShadow.mesh.visible = false;
+        const vis = this.envAssets.stoneVisuals.get(s.id);
+        if (vis && s.carriedBy && s.carriedBy !== this.localPlayerId) {
+          vis.group.position.set(0, -STONE_SIZE * 0.45 + Math.sin(this.elapsed * 3) * 0.015, 0);
+        }
         continue;
       }
 
       const vis = this.envAssets.stoneVisuals.get(s.id);
       if (!vis) continue;
 
+      if (vis.group.parent !== this.scene) {
+        this.scene.add(vis.group);
+        vis.group.scale.setScalar(1);
+        vis.highlightRing.visible = true;
+      }
       vis.group.position.set(s.x, s.y, s.z);
       vis.group.rotation.set(0, s.yaw, 0);
       const isTarget = pickupCandidate?.id === s.id;
@@ -1141,15 +1786,539 @@ export class RuinsGameEngine {
     }
   }
 
+  private initDuckVisuals(): void {
+    const ringGeo = new THREE.RingGeometry(0.24, 0.31, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    const hitGeo = new THREE.SphereGeometry(0.32, 10, 8);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    for (const d of this.ducks) {
+      const group = new THREE.Group();
+      const mesh = this.duckFactory.createDuckMesh(0.88);
+      group.add(mesh);
+
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.position.set(0, 0.16, 0);
+      group.add(hitMesh);
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffe45e,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.set(0, 0.015, 0);
+      group.add(ring);
+
+      group.position.set(d.x, d.y, d.z);
+      group.rotation.y = d.yaw;
+      this.scene.add(group);
+      this.duckVisuals.set(d.id, { group, hitMesh, ring, ringMat });
+    }
+  }
+
+  private applyServerDucks(serverDucks: DuckEntity[]): void {
+    this.ducks = serverDucks.map((d) => ({ ...d }));
+    for (const d of this.ducks) {
+      const dv = this.duckVisuals.get(d.id);
+      if (dv) {
+        dv.group.visible = d.active;
+      }
+    }
+  }
+
+  private spawnVisualProjectile(proj: DuckProjectile): void {
+    if (this.projectiles.has(proj.id)) return;
+    const mesh = this.duckFactory.createDuckMesh(0.74);
+    mesh.position.set(proj.x, proj.y, proj.z);
+    this.scene.add(mesh);
+
+    const trail = new DuckYellowTrailEffect();
+    this.scene.add(trail.mesh);
+
+    this.projectiles.set(proj.id, {
+      data: { ...proj },
+      mesh,
+      trail,
+      spinRate: 10.5,
+    });
+  }
+
+  private clearAllProjectiles(): void {
+    for (const pv of this.projectiles.values()) {
+      this.scene.remove(pv.mesh);
+      this.scene.remove(pv.trail.mesh);
+      pv.trail.dispose();
+    }
+    this.projectiles.clear();
+  }
+
+  private handleVisualProjectileImpact(
+    id: string,
+    hit: 'player' | 'stone' | 'building' | 'ground',
+    x: number,
+    y: number,
+    z: number,
+    targetPlayerId?: string,
+  ): void {
+    const pv = this.projectiles.get(id);
+    if (pv) {
+      this.scene.remove(pv.mesh);
+      this.scene.remove(pv.trail.mesh);
+      pv.trail.dispose();
+      this.projectiles.delete(id);
+    }
+
+    if (hit === 'player') {
+      const isLocal = targetPlayerId === this.localPlayerId || targetPlayerId === 'local';
+      this.audio.playDuckHit(isLocal);
+      this.trauma = Math.min(1, this.trauma + (isLocal ? 0.36 : 0.16));
+      this.envAssets.spawnBurst(x, y, z, 0xffd84a, 14, 3.2);
+    } else if (hit === 'stone' || hit === 'building') {
+      this.audio.playDuckBlock();
+      this.envAssets.spawnBurst(x, y, z, hit === 'stone' ? 0xf6b974 : 0xffe484, 8, 2.3);
+    } else {
+      this.envAssets.spawnBurst(x, y, z, 0xf7e188, 6, 1.8);
+    }
+  }
+
+  private stepVisualProjectiles(dt: number): void {
+    const actors: Array<{
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      carriedStoneId: string | null;
+    }> = [
+      {
+        id: this.localPlayerId ?? 'local',
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        yaw: this.player.yaw,
+        carriedStoneId: this.player.carriedStoneId,
+      },
+    ];
+    for (const remote of this.remotePlayers.values()) {
+      actors.push({
+        id: remote.snapshot.id,
+        x: remote.x,
+        y: remote.y,
+        z: remote.z,
+        yaw: remote.yaw,
+        carriedStoneId: remote.snapshot.carriedStoneId,
+      });
+    }
+
+    for (const [id, pv] of this.projectiles) {
+      const res = stepDuckProjectile(pv.data, dt, this.stones, actors, WORLD_COLLIDERS, POND_ZONES);
+      pv.mesh.position.set(pv.data.x, pv.data.y, pv.data.z);
+      pv.mesh.rotation.x += pv.spinRate * dt;
+      pv.mesh.rotation.y += pv.spinRate * 0.65 * dt;
+      _projWorldPos.set(pv.data.x, pv.data.y, pv.data.z);
+      pv.trail.pushPoint(_projWorldPos, this.camera.position);
+
+      if (res.impact) {
+        if (!this.mpConnected) {
+          if (res.impact.hit === 'player' && res.impact.targetPlayerId && !this.winnerName) {
+            if (res.impact.targetPlayerId === 'local') {
+              this.player.hp = Math.max(0, this.player.hp - 1);
+              if (this.player.hp === 0 && this.offlineBot) {
+                this.winnerName = this.offlineBot.name;
+                this.offlineResetTimer = 3.5;
+              }
+            } else if (this.offlineBot && res.impact.targetPlayerId === this.offlineBot.id) {
+              this.offlineBot.hp = Math.max(0, this.offlineBot.hp - 1);
+              if (this.offlineBot.hp === 0) {
+                this.winnerName = this.playerName;
+                this.offlineResetTimer = 3.5;
+                this.audio.playCairnCelebration();
+              }
+            }
+          }
+          this.handleVisualProjectileImpact(
+            id,
+            res.impact.hit,
+            res.impact.x,
+            res.impact.y,
+            res.impact.z,
+            res.impact.targetPlayerId,
+          );
+          this.pushHudSnapshot(true);
+        } else {
+          // Wait briefly for server authoritative impact, or clean up if aged out
+          pv.mesh.visible = false;
+        }
+      } else if (pv.data.age > 5.0) {
+        this.scene.remove(pv.mesh);
+        this.scene.remove(pv.trail.mesh);
+        pv.trail.dispose();
+        this.projectiles.delete(id);
+      }
+    }
+  }
+
+  private ensureOfflineBotSynced(): void {
+    const botChar: CharacterKind = this.characterKind === 'boy' ? 'girl' : 'boy';
+    if (!this.offlineBot) {
+      this.offlineBot = createBotAgentState(botChar, 'offline-bot');
+      this.upsertRemotePlayer({
+        id: this.offlineBot.id,
+        name: this.offlineBot.name,
+        character: this.offlineBot.character,
+        x: this.offlineBot.x,
+        y: this.offlineBot.y,
+        z: this.offlineBot.z,
+        yaw: this.offlineBot.yaw,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        grounded: true,
+        carriedStoneId: null,
+        squashY: 1,
+        squashXZ: 1,
+        hp: this.offlineBot.hp,
+        leftHandDucks: 0,
+        rightHandDucks: 0,
+        isBot: true,
+      });
+    } else if (this.offlineBot.character !== botChar) {
+      this.offlineBot.character = botChar;
+      this.offlineBot.name = botChar === 'girl' ? 'Maya (Bot)' : 'Leo (Bot)';
+    }
+  }
+
+  private stepOfflineSimulation(dt: number): void {
+    if (this.winnerName) {
+      this.offlineResetTimer -= dt;
+      if (this.offlineResetTimer <= 0) {
+        this.restartGame();
+      }
+      return;
+    }
+
+    // Duck respawn timers
+    for (const d of this.ducks) {
+      if (!d.active && (d.respawnTimer ?? 0) > 0) {
+        d.respawnTimer = (d.respawnTimer ?? 0) - dt;
+        if (d.respawnTimer <= 0) {
+          d.respawnTimer = 0;
+          d.active = true;
+        }
+      }
+    }
+
+    this.ensureOfflineBotSynced();
+    const bot = this.offlineBot;
+    if (!bot) return;
+
+    stepBotAgent(
+      bot,
+      {
+        id: 'local',
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        vx: this.player.vx,
+        vz: this.player.vz,
+        hp: this.player.hp,
+        totalDucks: this.player.leftHandDucks + this.player.rightHandDucks,
+      },
+      this.ducks,
+      this.stones,
+      dt,
+      {
+        onGrabDuck: (duck) => {
+          if (!duck.active) return;
+          if (bot.leftHandDucks <= bot.rightHandDucks && bot.leftHandDucks < MAX_DUCKS_PER_HAND) {
+            bot.leftHandDucks += 1;
+          } else if (bot.rightHandDucks < MAX_DUCKS_PER_HAND) {
+            bot.rightHandDucks += 1;
+          } else if (bot.leftHandDucks < MAX_DUCKS_PER_HAND) {
+            bot.leftHandDucks += 1;
+          } else {
+            return;
+          }
+          duck.active = false;
+          duck.respawnTimer = 7.5;
+        },
+        onThrowDuck: (dirX, dirY, dirZ) => {
+          let hand: 'left' | 'right' = 'left';
+          if (bot.leftHandDucks >= bot.rightHandDucks && bot.leftHandDucks > 0) {
+            bot.leftHandDucks -= 1;
+            hand = 'left';
+          } else if (bot.rightHandDucks > 0) {
+            bot.rightHandDucks -= 1;
+            hand = 'right';
+          } else {
+            return;
+          }
+          const proj: DuckProjectile = {
+            id: `bot-proj-${Date.now()}-${Math.random()}`,
+            ownerId: bot.id,
+            x: bot.x + dirX * 0.45,
+            y: bot.y + 1.05,
+            z: bot.z + dirZ * 0.45,
+            vx: dirX * DUCK_THROW_SPEED,
+            vy: dirY * DUCK_THROW_SPEED + DUCK_THROW_UP * 0.35,
+            vz: dirZ * DUCK_THROW_SPEED,
+            age: 0,
+          };
+          this.spawnVisualProjectile(proj);
+          this.remotePlayers.get(bot.id)?.rig.triggerThrowAnim(hand);
+          this.audio.playDuckThrow();
+        },
+        onPickupStone: (stone) => {
+          if (stone.carriedBy || !canPlayerGrabRedCube(bot) || hasStoneOnTop(stone, this.stones, null)) return;
+          stone.carriedBy = bot.id;
+          stone.discovered = true;
+          bot.carriedStoneId = stone.id;
+          this.applySingleServerStone(stone);
+        },
+        onPlaceStone: (stoneId) => {
+          const stone = this.stones.find((s) => s.id === stoneId);
+          if (!stone || bot.carriedStoneId !== stone.id) return;
+          const preview = computePlacementPreview(
+            { x: bot.x, y: bot.y, z: bot.z, yaw: bot.yaw, carriedStoneId: stone.id },
+            this.stones,
+            WORLD_COLLIDERS,
+            POND_ZONES,
+          );
+          if (preview.valid) {
+            stone.x = preview.x;
+            stone.y = preview.y;
+            stone.z = preview.z;
+            stone.yaw = preview.isStacking ? 0 : bot.yaw;
+            stone.carriedBy = null;
+            bot.carriedStoneId = null;
+            this.applySingleServerStone(stone);
+          }
+        },
+      },
+    );
+
+    this.upsertRemotePlayer({
+      id: bot.id,
+      name: bot.name,
+      character: bot.character,
+      x: bot.x,
+      y: bot.y,
+      z: bot.z,
+      yaw: bot.yaw,
+      vx: bot.vx,
+      vy: bot.vy,
+      vz: bot.vz,
+      grounded: bot.grounded,
+      carriedStoneId: bot.carriedStoneId,
+      squashY: bot.squashY,
+      squashXZ: bot.squashXZ,
+      hp: bot.hp,
+      leftHandDucks: bot.leftHandDucks,
+      rightHandDucks: bot.rightHandDucks,
+      isBot: true,
+    });
+  }
+
+  private refreshRemoteNameplate(actor: RemotePlayerActor): void {
+    const label = `${actor.snapshot.name} · ${actor.snapshot.hp} HP`;
+    if (actor.lastNameplateLabel === label) return;
+    actor.lastNameplateLabel = label;
+    const img = actor.nameplateTex.image as HTMLCanvasElement | undefined;
+    if (!img) return;
+    const ctx = img.getContext('2d');
+    if (!ctx) return;
+    drawNameplateCanvas(ctx, img.width, img.height, label, actor.snapshot.character);
+    actor.nameplateTex.needsUpdate = true;
+  }
+
+  private upsertRemotePlayer(snap: RemotePlayerSnapshot): void {
+    const existing = this.remotePlayers.get(snap.id);
+    if (existing) {
+      const charChanged = existing.snapshot.character !== snap.character;
+      const nameChanged = existing.snapshot.name !== snap.name;
+      const hpChanged = existing.snapshot.hp !== snap.hp;
+      existing.snapshot = snap;
+      if (charChanged) {
+        const carriedVis = snap.carriedStoneId ? this.envAssets.stoneVisuals.get(snap.carriedStoneId) : undefined;
+        if (carriedVis && carriedVis.group.parent === existing.rig.carryAnchor) {
+          this.scene.add(carriedVis.group);
+        }
+
+        existing.rig.root.remove(existing.nameplate);
+        existing.nameplateTex.dispose();
+        existing.nameplateMat.dispose();
+        existing.shadow.dispose();
+        this.scene.remove(existing.rig.root);
+        existing.rig.dispose();
+
+        const newRig = createCharacterRig(snap.character, this.duckFactory);
+        newRig.root.position.set(existing.x, existing.y, existing.z);
+        newRig.root.rotation.y = existing.yaw;
+        const np = createNameplateSprite(snap.name, snap.character, snap.hp);
+        newRig.root.add(np.sprite);
+        this.scene.add(newRig.root);
+
+        existing.rig = newRig;
+        existing.shadow = this.contactShadowSystem.attachShadow(newRig.root, { radius: 1.08 });
+        existing.nameplate = np.sprite;
+        existing.nameplateTex = np.texture;
+        existing.nameplateMat = np.material;
+        existing.lastNameplateLabel = np.label;
+
+        if (carriedVis) {
+          newRig.carryAnchor.add(carriedVis.group);
+          carriedVis.group.position.set(0, -STONE_SIZE * 0.45, 0);
+          carriedVis.group.rotation.set(0, 0, 0);
+          carriedVis.group.scale.setScalar(0.62);
+        }
+      } else if (nameChanged || hpChanged) {
+        this.refreshRemoteNameplate(existing);
+      }
+      return;
+    }
+
+    const rig = createCharacterRig(snap.character, this.duckFactory);
+    rig.root.position.set(snap.x, snap.y, snap.z);
+    rig.root.rotation.y = snap.yaw;
+    const np = createNameplateSprite(snap.name, snap.character, snap.hp);
+    rig.root.add(np.sprite);
+    this.scene.add(rig.root);
+    const shadow = this.contactShadowSystem.attachShadow(rig.root, { radius: 1.08 });
+
+    this.remotePlayers.set(snap.id, {
+      snapshot: snap,
+      rig,
+      shadow,
+      nameplate: np.sprite,
+      nameplateTex: np.texture,
+      nameplateMat: np.material,
+      lastNameplateLabel: np.label,
+      x: snap.x,
+      y: snap.y,
+      z: snap.z,
+      yaw: snap.yaw,
+      walkDistance: 0,
+      turnRate: 0,
+      justLandedTimer: 0,
+      prevGrounded: snap.grounded,
+    });
+  }
+
+  private removeRemotePlayer(playerId: string): void {
+    const actor = this.remotePlayers.get(playerId);
+    if (!actor) return;
+    for (const s of this.stones) {
+      if (s.carriedBy === playerId) {
+        s.carriedBy = null;
+        const vis = this.envAssets.stoneVisuals.get(s.id);
+        if (vis && vis.group.parent !== this.scene) {
+          this.scene.add(vis.group);
+          vis.group.scale.setScalar(1);
+          vis.highlightRing.visible = true;
+        }
+      }
+    }
+    actor.rig.root.remove(actor.nameplate);
+    actor.nameplateTex.dispose();
+    actor.nameplateMat.dispose();
+    actor.shadow.dispose();
+    this.scene.remove(actor.rig.root);
+    actor.rig.dispose();
+    this.remotePlayers.delete(playerId);
+  }
+
+  private clearRemotePlayers(): void {
+    for (const id of [...this.remotePlayers.keys()]) {
+      this.removeRemotePlayer(id);
+    }
+  }
+
+  private applyServerStones(serverStones: StoneEntity[]): void {
+    for (const srv of serverStones) {
+      this.applySingleServerStone(srv);
+    }
+  }
+
+  private applySingleServerStone(srv: StoneEntity): void {
+    let local = this.stones.find((s) => s.id === srv.id);
+    if (!local) {
+      local = { ...srv };
+      this.stones.push(local);
+    } else {
+      local.x = srv.x;
+      local.y = srv.y;
+      local.z = srv.z;
+      local.yaw = srv.yaw;
+      local.discovered = srv.discovered;
+      local.carriedBy = srv.carriedBy ?? null;
+    }
+
+    const vis = this.envAssets.stoneVisuals.get(local.id);
+    if (!vis) return;
+
+    if (local.carriedBy && local.carriedBy === this.localPlayerId) {
+      this.player.carriedStoneId = local.id;
+      if (vis.group.parent !== this.boy.carryAnchor) {
+        this.boy.carryAnchor.add(vis.group);
+        vis.group.position.set(0, -STONE_SIZE * 0.45, 0);
+        vis.group.rotation.set(0, 0, 0);
+        vis.group.scale.setScalar(0.62);
+        vis.highlightRing.visible = false;
+      }
+    } else if (local.carriedBy) {
+      if (this.player.carriedStoneId === local.id) {
+        this.player.carriedStoneId = null;
+      }
+      const carrier = this.remotePlayers.get(local.carriedBy);
+      if (carrier && vis.group.parent !== carrier.rig.carryAnchor) {
+        carrier.rig.carryAnchor.add(vis.group);
+        vis.group.position.set(0, -STONE_SIZE * 0.45, 0);
+        vis.group.rotation.set(0, 0, 0);
+        vis.group.scale.setScalar(0.62);
+        vis.highlightRing.visible = false;
+      }
+    } else {
+      if (this.player.carriedStoneId === local.id) {
+        this.player.carriedStoneId = null;
+      }
+      if (vis.group.parent !== this.scene) {
+        this.scene.add(vis.group);
+        vis.group.scale.setScalar(1);
+        vis.highlightRing.visible = true;
+      }
+      vis.group.position.set(local.x, local.y, local.z);
+      vis.group.rotation.set(0, local.yaw, 0);
+    }
+    this.sunLight.shadow.needsUpdate = true;
+  }
+
   private pushHudSnapshot(force: boolean): void {
     const pickupCandidate = this.phase === 'playing' ? findPickupCandidate(this.player, this.stones) : null;
+    const duckCandidate = this.phase === 'playing' ? findDuckGrabCandidate(this.player, this.ducks) : null;
     const placementPreview =
       this.phase === 'playing' && this.player.carriedStoneId !== null
         ? computePlacementPreview(this.player, this.stones)
         : null;
 
-    const interactHint = deriveInteractHint(this.player, pickupCandidate, placementPreview);
+    const interactHint = deriveInteractHint(
+      this.player,
+      pickupCandidate,
+      placementPreview,
+      duckCandidate,
+    );
     const metrics = computeStackMetrics(this.stones, this.player.carriedStoneId);
+    const remoteList = Array.from(this.remotePlayers.values()).map((r) => ({
+      id: r.snapshot.id,
+      name: r.snapshot.name,
+      character: r.snapshot.character,
+      hp: r.snapshot.hp ?? MAX_HP,
+      isBot: Boolean(r.snapshot.isBot),
+    }));
+
+    const primaryOpponent = remoteList[0] ?? null;
+    const ducksInPonds = this.ducks.reduce((acc, d) => acc + (d.active ? 1 : 0), 0);
 
     const key = [
       this.phase,
@@ -1160,6 +2329,16 @@ export class RuinsGameEngine {
       this.audio.isMuted() ? 1 : 0,
       interactHint.mode,
       interactHint.label,
+      this.characterKind,
+      this.playerName,
+      this.roomCode,
+      this.mpConnected ? 1 : 0,
+      this.player.hp,
+      this.player.leftHandDucks,
+      this.player.rightHandDucks,
+      this.winnerName ?? '',
+      ducksInPonds,
+      remoteList.map((r) => `${r.id}:${r.name}:${r.character}:${r.hp}`).join(','),
     ].join('|');
 
     if (!force && key === this.lastHudKey) return;
@@ -1175,6 +2354,21 @@ export class RuinsGameEngine {
       cairnAchieved: metrics.cairnAchieved,
       muted: this.audio.isMuted(),
       interactHint,
+      character: this.characterKind,
+      playerName: this.playerName,
+      roomCode: this.roomCode,
+      playerCount: 1 + remoteList.length,
+      connected: this.mpConnected,
+      remotePlayers: remoteList,
+      hp: this.player.hp,
+      maxHp: MAX_HP,
+      leftHandDucks: this.player.leftHandDucks,
+      rightHandDucks: this.player.rightHandDucks,
+      opponentHp: primaryOpponent ? primaryOpponent.hp : null,
+      opponentName: primaryOpponent ? primaryOpponent.name : null,
+      opponentIsBot: Boolean(primaryOpponent?.isBot),
+      winnerName: this.winnerName,
+      ducksInPonds,
     });
   }
 
@@ -1200,6 +2394,18 @@ export class RuinsGameEngine {
     this.gestureControls?.destroy();
     this.gestureControls = null;
 
+    this.mpClient.dispose();
+    this.clearRemotePlayers();
+    this.clearAllProjectiles();
+    for (const dv of this.duckVisuals.values()) {
+      this.scene.remove(dv.group);
+      dv.ring.geometry.dispose();
+      dv.ringMat.dispose();
+      dv.hitMesh.geometry.dispose();
+      (dv.hitMesh.material as THREE.Material).dispose();
+    }
+    this.duckVisuals.clear();
+
     for (const shadow of this.stoneShadows.values()) {
       shadow.dispose();
     }
@@ -1220,6 +2426,7 @@ export class RuinsGameEngine {
     this.boy.root.remove(this.playerAudioAnchor);
 
     this.boy.dispose();
+    this.duckFactory.dispose();
     this.oudMusician.dispose();
     this.envAssets.dispose();
     this.textures.dispose();
@@ -1240,7 +2447,7 @@ export class RuinsGameEngine {
     let floorY = env.surface === 'water' ? 0.015 : env.y;
     const half = STONE_SIZE * 0.56;
     for (const s of this.stones) {
-      if (s.id === excludeStoneId || s.id === this.player.carriedStoneId) continue;
+      if (s.id === excludeStoneId || s.id === this.player.carriedStoneId || Boolean(s.carriedBy)) continue;
       const topY = s.y + STONE_SIZE;
       if (topY <= currentY + 0.14 && Math.abs(x - s.x) <= half && Math.abs(z - s.z) <= half) {
         if (topY > floorY) floorY = topY;

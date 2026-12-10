@@ -1,13 +1,24 @@
 import type {
   ColliderBox,
+  DuckEntity,
+  DuckProjectile,
   InteractHint,
   PlacementPreview,
   PlayerState,
   PondZone,
   StoneEntity,
   SurfaceType,
-} from './types';
-import { POND_ZONES, STONE_SIZE, WORLD_COLLIDERS, WORLD_PLAY_RADIUS } from './worldLayout';
+} from './types.ts';
+import { POND_ZONES, STONE_SIZE, WORLD_COLLIDERS, WORLD_PLAY_RADIUS } from './worldLayout.ts';
+
+export const MAX_HP = 10;
+export const MAX_DUCKS_PER_HAND = 2;
+export const DUCK_GRAB_RANGE = 2.75;
+export const DUCK_GRAVITY = 15.5;
+export const DUCK_THROW_SPEED = 17.5;
+export const DUCK_THROW_UP = 5.4;
+export const DUCK_HIT_RADIUS = 0.44;
+export const DUCK_PROJ_RADIUS = 0.16;
 
 export const PLAYER_RADIUS = 0.34;
 export const PLAYER_HEIGHT = 1.42;
@@ -104,7 +115,7 @@ export function hasStoneOnTop(
   const half = STONE_SIZE * 0.65;
   for (let i = 0; i < stones.length; i++) {
     const other = stones[i];
-    if (other.id === stone.id || other.id === carriedStoneId) continue;
+    if (other.id === stone.id || other.id === carriedStoneId || Boolean(other.carriedBy)) continue;
     const dx = Math.abs(other.x - stone.x);
     const dz = Math.abs(other.z - stone.z);
     const dy = other.y - (stone.y + STONE_SIZE);
@@ -129,7 +140,7 @@ export function findStoneUnderFoot(
   const half = STONE_SIZE * 0.5 + PLAYER_RADIUS * 0.45;
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
-    if (s.id === carriedStoneId) continue;
+    if (s.id === carriedStoneId || Boolean(s.carriedBy)) continue;
     const topY = s.y + STONE_SIZE;
     if (
       Math.abs(playerX - s.x) <= half &&
@@ -160,6 +171,7 @@ export function findPickupCandidate(
 
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
+    if (Boolean(s.carriedBy)) continue;
     if (underFoot && underFoot.id === s.id) continue;
     if (hasStoneOnTop(s, stones, null)) continue;
 
@@ -185,6 +197,53 @@ export function findPickupCandidate(
   return best;
 }
 
+export function canPlayerGrabRedCube(
+  player: Pick<PlayerState, 'carriedStoneId' | 'leftHandDucks' | 'rightHandDucks'>,
+): boolean {
+  return player.carriedStoneId === null && player.leftHandDucks === 0 && player.rightHandDucks === 0;
+}
+
+export function canPlayerGrabDuck(
+  player: Pick<PlayerState, 'carriedStoneId' | 'leftHandDucks' | 'rightHandDucks'>,
+): boolean {
+  return (
+    player.carriedStoneId === null &&
+    (player.leftHandDucks < MAX_DUCKS_PER_HAND || player.rightHandDucks < MAX_DUCKS_PER_HAND)
+  );
+}
+
+export function findDuckGrabCandidate(
+  player: Pick<PlayerState, 'x' | 'y' | 'z' | 'yaw' | 'carriedStoneId' | 'leftHandDucks' | 'rightHandDucks'>,
+  ducks: DuckEntity[],
+): DuckEntity | null {
+  if (!canPlayerGrabDuck(player)) return null;
+
+  const fwdX = -Math.sin(player.yaw);
+  const fwdZ = -Math.cos(player.yaw);
+  let best: DuckEntity | null = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < ducks.length; i++) {
+    const d = ducks[i];
+    if (!d.active) continue;
+    const dx = d.x - player.x;
+    const dz = d.z - player.z;
+    const distXZ = Math.hypot(dx, dz);
+    if (distXZ > DUCK_GRAB_RANGE) continue;
+    const dy = Math.abs(d.y - player.y);
+    if (dy > 1.65) continue;
+
+    const inv = distXZ > 0.001 ? 1 / distXZ : 0;
+    const dot = distXZ > 0.001 ? (dx * fwdX + dz * fwdZ) * inv : 1;
+    const score = distXZ - dot * 0.55;
+    if (score < bestScore) {
+      bestScore = score;
+      best = d;
+    }
+  }
+  return best;
+}
+
 /**
  * Computes how many stones are stacked in the column beneath (and including) a stone.
  */
@@ -201,7 +260,7 @@ export function getStackLevelForStone(
     let below: StoneEntity | null = null;
     for (let i = 0; i < stones.length; i++) {
       const candidate = stones[i];
-      if (candidate.id === current.id || candidate.id === carriedStoneId) continue;
+      if (candidate.id === current.id || candidate.id === carriedStoneId || Boolean(candidate.carriedBy)) continue;
       if (
         Math.abs(candidate.x - current.x) < half &&
         Math.abs(candidate.z - current.z) < half &&
@@ -245,7 +304,7 @@ export function computePlacementPreview(
 
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
-    if (s.id === player.carriedStoneId) continue;
+    if (s.id === player.carriedStoneId || Boolean(s.carriedBy)) continue;
     if (hasStoneOnTop(s, stones, player.carriedStoneId)) continue;
 
     // Don't snap-stack onto the stone the player is currently standing on
@@ -376,7 +435,7 @@ export function computePlacementPreview(
   const half = STONE_SIZE * 0.94;
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
-    if (s.id === player.carriedStoneId) continue;
+    if (s.id === player.carriedStoneId || Boolean(s.carriedBy)) continue;
     if (
       Math.abs(s.x - targetX) < half &&
       Math.abs(s.z - targetZ) < half &&
@@ -573,7 +632,7 @@ export function stepPlayerPhysics(
   const stoneSupportHalf = STONE_SIZE * 0.5 + PLAYER_RADIUS * 0.45;
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
-    if (s.id === player.carriedStoneId) continue;
+    if (s.id === player.carriedStoneId || Boolean(s.carriedBy)) continue;
     if (
       Math.abs(player.x - s.x) <= stoneSupportHalf &&
       Math.abs(player.z - s.z) <= stoneSupportHalf
@@ -643,7 +702,7 @@ function resolveHorizontalCollisions(
   const half = STONE_SIZE * 0.5;
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
-    if (s.id === player.carriedStoneId) continue;
+    if (s.id === player.carriedStoneId || Boolean(s.carriedBy)) continue;
     const sTop = s.y + STONE_SIZE;
     // If player feet are near or above the top of the stone, they can stand on it
     if (feetY >= sTop - 0.16) continue;
@@ -732,7 +791,7 @@ export function computeStackMetrics(
   for (let i = 0; i < stones.length; i++) {
     const s = stones[i];
     if (s.discovered) stonesFound += 1;
-    if (s.id === carriedStoneId) continue;
+    if (s.id === carriedStoneId || Boolean(s.carriedBy)) continue;
     const level = getStackLevelForStone(s, stones, carriedStoneId);
     if (level > tallestStack) tallestStack = level;
   }
@@ -745,9 +804,10 @@ export function computeStackMetrics(
 }
 
 export function deriveInteractHint(
-  player: Pick<PlayerState, 'carriedStoneId'>,
+  player: Pick<PlayerState, 'carriedStoneId' | 'leftHandDucks' | 'rightHandDucks'>,
   pickupCandidate: StoneEntity | null,
   placementPreview: PlacementPreview | null,
+  duckCandidate: DuckEntity | null = null,
 ): InteractHint {
   if (player.carriedStoneId && placementPreview) {
     if (placementPreview.valid) {
@@ -778,7 +838,23 @@ export function deriveInteractHint(
     };
   }
 
+  if (duckCandidate) {
+    const totalDucks = player.leftHandDucks + player.rightHandDucks;
+    return {
+      mode: 'grab_duck',
+      label: 'Grab Rubber Duck',
+      sublabel: `Press E · ${totalDucks}/4 held (2 per hand max)`,
+    };
+  }
+
   if (pickupCandidate) {
+    if (!canPlayerGrabRedCube(player)) {
+      return {
+        mode: 'hands_full',
+        label: 'Need Both Hands Free',
+        sublabel: 'Throw your held ducks first (Click or Q) to grab the Red Cube',
+      };
+    }
     return {
       mode: 'pickup',
       label: 'Red Cube Stone',
@@ -787,6 +863,334 @@ export function deriveInteractHint(
   }
 
   return { mode: 'none', label: '' };
+}
+
+export interface DuckProjectileActor {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  carriedStoneId: string | null;
+}
+
+export interface DuckProjectileStepResult {
+  impact: {
+    hit: 'player' | 'stone' | 'building' | 'ground';
+    x: number;
+    y: number;
+    z: number;
+    targetPlayerId?: string;
+    stoneId?: string;
+  } | null;
+}
+
+function segmentIntersectsAABB(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  minZ: number,
+  maxZ: number,
+  pad: number,
+): number | null {
+  let tMin = 0;
+  let tMax = 1;
+  const dirs = [bx - ax, by - ay, bz - az];
+  const starts = [ax, ay, az];
+  const mins = [minX - pad, minY - pad, minZ - pad];
+  const maxs = [maxX + pad, maxY + pad, maxZ + pad];
+
+  for (let axis = 0; axis < 3; axis++) {
+    const d = dirs[axis];
+    const s = starts[axis];
+    if (Math.abs(d) < 1e-8) {
+      if (s < mins[axis] || s > maxs[axis]) return null;
+    } else {
+      const inv = 1 / d;
+      let t1 = (mins[axis] - s) * inv;
+      let t2 = (maxs[axis] - s) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return null;
+    }
+  }
+  return tMin;
+}
+
+function segmentIntersectsCollider(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  c: ColliderBox,
+  pad: number,
+): number | null {
+  if (!c.yaw || Math.abs(c.yaw) <= 1e-5) {
+    return segmentIntersectsAABB(ax, ay, az, bx, by, bz, c.minX, c.maxX, c.minY, c.maxY, c.minZ, c.maxZ, pad);
+  }
+  const cx = (c.minX + c.maxX) * 0.5;
+  const cz = (c.minZ + c.maxZ) * 0.5;
+  const hw = (c.maxX - c.minX) * 0.5;
+  const hd = (c.maxZ - c.minZ) * 0.5;
+  const cosY = Math.cos(c.yaw);
+  const sinY = Math.sin(c.yaw);
+
+  const dax = ax - cx;
+  const daz = az - cz;
+  const dbx = bx - cx;
+  const dbz = bz - cz;
+  return segmentIntersectsAABB(
+    dax * cosY - daz * sinY,
+    ay,
+    dax * sinY + daz * cosY,
+    dbx * cosY - dbz * sinY,
+    by,
+    dbx * sinY + dbz * cosY,
+    -hw,
+    hw,
+    c.minY,
+    c.maxY,
+    -hd,
+    hd,
+    pad,
+  );
+}
+
+/**
+ * Steps a thrown duck projectile along a ballistic arc and checks swept collisions
+ * against placed & held red stone blocks, solid stone buildings, players, and ground.
+ */
+export function stepDuckProjectile(
+  proj: DuckProjectile,
+  dt: number,
+  stones: StoneEntity[],
+  actors: DuckProjectileActor[],
+  colliders: ColliderBox[] = WORLD_COLLIDERS,
+  ponds: PondZone[] = POND_ZONES,
+): DuckProjectileStepResult {
+  const ax = proj.x;
+  const ay = proj.y;
+  const az = proj.z;
+
+  proj.age += dt;
+  proj.vy -= DUCK_GRAVITY * dt;
+  const bx = ax + proj.vx * dt;
+  const by = ay + proj.vy * dt;
+  const bz = az + proj.vz * dt;
+
+  let bestT = Infinity;
+  let bestImpact: DuckProjectileStepResult['impact'] = null;
+
+  const halfStone = STONE_SIZE * 0.5;
+
+  // 1. Red cube stones (both placed on courtyard/stacks AND held in front of carriers as mobile shields)
+  for (let i = 0; i < stones.length; i++) {
+    const s = stones[i];
+    if (!s.carriedBy) {
+      const t = segmentIntersectsAABB(
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+        s.x - halfStone,
+        s.x + halfStone,
+        s.y,
+        s.y + STONE_SIZE,
+        s.z - halfStone,
+        s.z + halfStone,
+        DUCK_PROJ_RADIUS,
+      );
+      if (t !== null && t < bestT) {
+        bestT = t;
+        bestImpact = {
+          hit: 'stone',
+          stoneId: s.id,
+          x: ax + (bx - ax) * t,
+          y: ay + (by - ay) * t,
+          z: az + (bz - az) * t,
+        };
+      }
+    } else if (s.carriedBy !== proj.ownerId) {
+      // Carried stone acts as a sturdy red shield directly in front of the carrier
+      const holder = actors.find((a) => a.id === s.carriedBy);
+      if (holder) {
+        const shieldX = holder.x - Math.sin(holder.yaw) * 0.66;
+        const shieldZ = holder.z - Math.cos(holder.yaw) * 0.66;
+        const shieldHalf = STONE_SIZE * 0.36;
+        const shieldMinY = holder.y + 0.42;
+        const shieldMaxY = shieldMinY + STONE_SIZE * 0.68;
+        const t = segmentIntersectsAABB(
+          ax,
+          ay,
+          az,
+          bx,
+          by,
+          bz,
+          shieldX - shieldHalf,
+          shieldX + shieldHalf,
+          shieldMinY,
+          shieldMaxY,
+          shieldZ - shieldHalf,
+          shieldZ + shieldHalf,
+          DUCK_PROJ_RADIUS,
+        );
+        if (t !== null && t < bestT) {
+          bestT = t;
+          bestImpact = {
+            hit: 'stone',
+            stoneId: s.id,
+            x: ax + (bx - ax) * t,
+            y: ay + (by - ay) * t,
+            z: az + (bz - az) * t,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Solid stone buildings, ruins piers, arches, watchtower, pillars, cliffs, boulders
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    if (c.kind === 'coping') continue; // Low 9cm pond curbs don't block throws across water
+    const t = segmentIntersectsCollider(ax, ay, az, bx, by, bz, c, DUCK_PROJ_RADIUS);
+    if (t !== null && t < bestT) {
+      bestT = t;
+      bestImpact = {
+        hit: 'building',
+        x: ax + (bx - ax) * t,
+        y: ay + (by - ay) * t,
+        z: az + (bz - az) * t,
+      };
+    }
+  }
+
+  // 3. Target player hitboxes (excluding thrower)
+  for (let i = 0; i < actors.length; i++) {
+    const actor = actors[i];
+    if (actor.id === proj.ownerId) continue;
+    const t = segmentIntersectsAABB(
+      ax,
+      ay,
+      az,
+      bx,
+      by,
+      bz,
+      actor.x - DUCK_HIT_RADIUS,
+      actor.x + DUCK_HIT_RADIUS,
+      actor.y,
+      actor.y + PLAYER_HEIGHT,
+      actor.z - DUCK_HIT_RADIUS,
+      actor.z + DUCK_HIT_RADIUS,
+      DUCK_PROJ_RADIUS * 0.5,
+    );
+    if (t !== null && t < bestT) {
+      const hx = ax + (bx - ax) * t;
+      const hz = az + (bz - az) * t;
+      if (Math.hypot(hx - actor.x, hz - actor.z) <= DUCK_HIT_RADIUS + DUCK_PROJ_RADIUS) {
+        bestT = t;
+        bestImpact = {
+          hit: 'player',
+          targetPlayerId: actor.id,
+          x: hx,
+          y: ay + (by - ay) * t,
+          z: hz,
+        };
+      }
+    }
+  }
+
+  // 4. Floor / Water impact check
+  const env = getEnvironmentFloorAt(bx, bz, Math.max(0, by), colliders, ponds, 0.05);
+  const floorY = (env.surface === 'water' ? 0.02 : env.y) + DUCK_PROJ_RADIUS;
+  if (by <= floorY && by < ay) {
+    const denom = ay - by;
+    const t = denom > 1e-6 ? Math.max(0, Math.min(1, (ay - floorY) / denom)) : 1;
+    if (t < bestT) {
+      bestT = t;
+      bestImpact = {
+        hit: 'ground',
+        x: ax + (bx - ax) * t,
+        y: floorY,
+        z: az + (bz - az) * t,
+      };
+    }
+  }
+
+  if (bestImpact) {
+    proj.x = bestImpact.x;
+    proj.y = bestImpact.y;
+    proj.z = bestImpact.z;
+    return { impact: bestImpact };
+  }
+
+  proj.x = bx;
+  proj.y = by;
+  proj.z = bz;
+  return { impact: null };
+}
+
+/**
+ * Returns true if a stone building collider or placed red block blocks direct line of sight
+ * between two points (used by AI to flank cover or hide behind stone walls).
+ */
+export function hasCoverBetween(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  stones: StoneEntity[],
+  colliders: ColliderBox[] = WORLD_COLLIDERS,
+): boolean {
+  const half = STONE_SIZE * 0.5;
+  for (let i = 0; i < stones.length; i++) {
+    const s = stones[i];
+    if (s.carriedBy) continue;
+    if (
+      segmentIntersectsAABB(
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+        s.x - half,
+        s.x + half,
+        s.y,
+        s.y + STONE_SIZE,
+        s.z - half,
+        s.z + half,
+        0.05,
+      ) !== null
+    ) {
+      return true;
+    }
+  }
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    if (c.kind === 'coping') continue;
+    if (segmentIntersectsCollider(ax, ay, az, bx, by, bz, c, 0.05) !== null) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function normalizeAngle(rad: number): number {

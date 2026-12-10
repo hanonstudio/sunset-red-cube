@@ -3,6 +3,7 @@ import * as THREE from 'three';
 export type BoyRigPartRegion =
   | 'torso'
   | 'shorts'
+  | 'skirt'
   | 'head'
   | 'cap'
   | 'satchel'
@@ -199,6 +200,7 @@ export const BOY_BONE_SPECS: readonly BoneCapsuleSpec[] = [
 const REGION_CANDIDATES: Record<BoyRigPartRegion, string[]> = {
   torso: ['Hips', 'Spine', 'Chest', 'Neck', 'LeftShoulder', 'RightShoulder'],
   shorts: ['Hips', 'LeftThigh', 'RightThigh'],
+  skirt: ['Hips', 'LeftThigh', 'RightThigh'],
   head: ['Neck', 'Head'],
   cap: ['Cap'],
   satchel: ['Satchel'],
@@ -320,6 +322,18 @@ export function computeCapsuleBoneWeights(
       const thighWeight = THREE.MathUtils.smoothstep(0.57 - py, 0.0, 0.16);
       const hipsWeight = 1.0 - thighWeight * 0.92;
       const sideBlend = THREE.MathUtils.smoothstep(px, -0.032, 0.032); // 0 right, 1 left
+      pairWeights.push({ idx: hipsIdx, w: hipsWeight });
+      if (sideBlend > 0.001) pairWeights.push({ idx: leftIdx, w: thighWeight * sideBlend });
+      if (1 - sideBlend > 0.001) pairWeights.push({ idx: rightIdx, w: thighWeight * (1 - sideBlend) });
+    } else if (region === 'skirt') {
+      // Anchored firmly to Hips at waist, gently tracking Left/RightThigh toward lower pleats
+      const hipsIdx = boneIndexMap.get('Hips')!;
+      const leftIdx = boneIndexMap.get('LeftThigh')!;
+      const rightIdx = boneIndexMap.get('RightThigh')!;
+      const hemT = THREE.MathUtils.smoothstep(0.60 - py, 0.0, 0.24);
+      const thighWeight = hemT * 0.44;
+      const hipsWeight = 1.0 - thighWeight;
+      const sideBlend = THREE.MathUtils.smoothstep(px, -0.08, 0.08);
       pairWeights.push({ idx: hipsIdx, w: hipsWeight });
       if (sideBlend > 0.001) pairWeights.push({ idx: leftIdx, w: thighWeight * sideBlend });
       if (1 - sideBlend > 0.001) pairWeights.push({ idx: rightIdx, w: thighWeight * (1 - sideBlend) });

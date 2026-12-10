@@ -8,7 +8,7 @@ import { GameHud } from './components/GameHud';
 import { PauseModal } from './components/PauseModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RuinsGameEngine } from './game/RuinsGameEngine';
-import type { GamePhase, HudSnapshot } from './game/types';
+import type { CharacterKind, GamePhase, HudSnapshot } from './game/types';
 
 function getInitialPhase(): GamePhase {
   if (typeof window !== 'undefined') {
@@ -17,6 +17,25 @@ function getInitialPhase(): GamePhase {
   }
   return 'title';
 }
+
+function getInitialChar(): CharacterKind {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('char') === 'girl') return 'girl';
+  }
+  return 'boy';
+}
+
+function getInitialRoom(): string {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('room')?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16);
+    if (raw) return raw;
+  }
+  return 'ruins';
+}
+
+const initialChar = getInitialChar();
 
 const INITIAL_HUD: HudSnapshot = {
   phase: getInitialPhase(),
@@ -28,6 +47,21 @@ const INITIAL_HUD: HudSnapshot = {
   cairnAchieved: false,
   muted: false,
   interactHint: { mode: 'none', label: '' },
+  character: initialChar,
+  playerName: initialChar === 'girl' ? 'Maya' : 'Leo',
+  roomCode: getInitialRoom(),
+  playerCount: 1,
+  connected: false,
+  remotePlayers: [],
+  hp: 10,
+  maxHp: 10,
+  leftHandDucks: 0,
+  rightHandDucks: 0,
+  opponentHp: null,
+  opponentName: null,
+  opponentIsBot: false,
+  winnerName: null,
+  ducksInPonds: 8,
 };
 
 export default function App() {
@@ -71,7 +105,12 @@ export default function App() {
       <div ref={mountRef} className="fixed inset-0 w-full h-full" />
 
       {phase === 'title' && (
-        <TitleOverlay onStart={() => engineRef.current?.startGame()} />
+        <TitleOverlay
+          hud={hud}
+          onSelectCharacter={(character, name) => engineRef.current?.setCharacter(character, name)}
+          onJoinRoom={(roomCode, name) => engineRef.current?.setRoom(roomCode, name)}
+          onStart={() => engineRef.current?.startGame()}
+        />
       )}
 
       {phase === 'playing' && (
@@ -80,6 +119,8 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.pauseGame()}
           onInteract={() => engineRef.current?.triggerInteractAction()}
+          onThrowDuck={() => engineRef.current?.triggerThrowDuck()}
+          onSwitchCharacter={(character) => engineRef.current?.setCharacter(character)}
         />
       )}
 
@@ -89,6 +130,8 @@ export default function App() {
           onResume={() => engineRef.current?.resumeGame()}
           onRestart={() => engineRef.current?.restartGame()}
           onTitle={() => engineRef.current?.returnToTitle()}
+          onSelectCharacter={(character) => engineRef.current?.setCharacter(character)}
+          onJoinRoom={(roomCode) => engineRef.current?.setRoom(roomCode)}
         />
       )}
     </main>

@@ -113,3 +113,44 @@ test('autoRigGeometryToSkeleton binds SkinnedMesh and Walk/Carry clips swing lim
   skelBuild.boneMap.get('LeftHand')!.getWorldPosition(leftHandPos);
   assert.ok(leftHandPos.z > 0.25, `LeftHand should reach forward (+Z) during Carry, got ${leftHandPos.z}`);
 });
+
+test('skirt region binds smoothly to Hips and thighs without touching arms or head', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { boneIndexMap } = createBoySkeleton();
+
+  const skirtGeo = new THREE.CylinderGeometry(0.18, 0.28, 0.28, 16, 4, true);
+  skirtGeo.translate(0, 0.43, 0);
+  const { skinIndices, skinWeights } = computeCapsuleBoneWeights(
+    skirtGeo.getAttribute('position'),
+    boneIndexMap,
+    'skirt',
+  );
+
+  const allowedBones = new Set([
+    boneIndexMap.get('Hips')!,
+    boneIndexMap.get('LeftThigh')!,
+    boneIndexMap.get('RightThigh')!,
+  ]);
+
+  const vertCount = skirtGeo.getAttribute('position').count;
+  for (let v = 0; v < vertCount; v++) {
+    let sum = 0;
+    for (let k = 0; k < 4; k++) {
+      const idx = skinIndices[v * 4 + k];
+      const w = skinWeights[v * 4 + k];
+      sum += w;
+      if (w > 0.001) {
+        assert.ok(allowedBones.has(idx), `Skirt vertex bound to unexpected bone index ${idx}`);
+      }
+    }
+    assert.ok(Math.abs(sum - 1.0) < 1e-4, `Skirt weights must sum to 1.0, got ${sum}`);
+  }
+
+  const girlGlbPath = path.resolve(process.cwd(), 'public/assets/models/girl_character.glb');
+  assert.equal(fs.existsSync(girlGlbPath), true, 'girl_character.glb should exist in public/assets/models');
+  const header = fs.readFileSync(girlGlbPath).subarray(0, 12);
+  assert.equal(header.toString('utf8', 0, 4), 'glTF');
+  assert.equal(header.readUInt32LE(4), 2);
+});
+

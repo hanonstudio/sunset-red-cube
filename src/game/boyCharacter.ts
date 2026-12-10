@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createRubberDuckFactory, type DuckAssetFactory } from './duckModel';
 import { applyPainterlyToonStyle } from './shaders';
+import type { CharacterKind } from './types';
 
 export interface StylizedEyeRig {
   leftEye: THREE.Mesh;
@@ -44,6 +46,8 @@ export interface BoyCharacterRig {
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
   carryAnchor: THREE.Group;
+  updateHeldDucks: (leftCount: number, rightCount: number) => void;
+  triggerThrowAnim: (hand: 'left' | 'right') => void;
   updateAnimation: (params: {
     dt: number;
     elapsed: number;
@@ -70,9 +74,9 @@ const _lookLocal = new THREE.Vector3();
  */
 export function createStylizedWhiteEyes(
   headGroup: THREE.Object3D,
-  options: { facingPositiveZ?: boolean; zOffset?: number; eyeScale?: number } = {},
+  options: { facingPositiveZ?: boolean; zOffset?: number; eyeScale?: number; withEyelashes?: boolean } = {},
 ): StylizedEyeRig {
-  const { facingPositiveZ = false, zOffset = 0.249, eyeScale = 1.0 } = options;
+  const { facingPositiveZ = false, zOffset = 0.249, eyeScale = 1.0, withEyelashes = false } = options;
   const eyeMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color('#fffef9') },
@@ -171,6 +175,32 @@ export function createStylizedWhiteEyes(
 
   leftEye.frustumCulled = false;
   rightEye.frustumCulled = false;
+
+  const extraDisposables: Array<{ dispose: () => void }> = [];
+  if (withEyelashes) {
+    const lashMat = new THREE.MeshBasicMaterial({
+      color: 0x221612,
+      side: THREE.DoubleSide,
+    });
+    const upperLashGeo = new THREE.BoxGeometry(0.032 * eyeScale, 0.0085 * eyeScale, 0.005);
+    const lowerLashGeo = new THREE.BoxGeometry(0.024 * eyeScale, 0.007 * eyeScale, 0.005);
+    extraDisposables.push(lashMat, upperLashGeo, lowerLashGeo);
+
+    for (const eyeMesh of [leftEye, rightEye]) {
+      const upperWing = new THREE.Mesh(upperLashGeo, lashMat);
+      upperWing.position.set(0.038 * eyeScale, 0.043 * eyeScale, 0.004);
+      upperWing.rotation.z = 0.42;
+      upperWing.frustumCulled = false;
+      eyeMesh.add(upperWing);
+
+      const lowerWing = new THREE.Mesh(lowerLashGeo, lashMat);
+      lowerWing.position.set(0.043 * eyeScale, 0.025 * eyeScale, 0.004);
+      lowerWing.rotation.z = 0.16;
+      lowerWing.frustumCulled = false;
+      eyeMesh.add(lowerWing);
+    }
+  }
+
   headGroup.add(leftEye, rightEye);
 
   return {
@@ -186,6 +216,7 @@ export function createStylizedWhiteEyes(
       planeGeo.dispose();
       leftMat.dispose();
       rightMat.dispose();
+      for (const item of extraDisposables) item.dispose();
     },
   };
 }
@@ -671,23 +702,36 @@ export function buildOrganicBoyMesh(
  * - Diagonal orange strap & pink-magenta dragonfruit satchel with green leafy tips + spring swing
  */
 export function createBoyCharacter(): BoyCharacterRig {
+  return createCharacterRig('boy');
+}
+
+export function createCharacterRig(
+  characterType: CharacterKind = 'boy',
+  sharedDuckFactory?: DuckAssetFactory,
+): BoyCharacterRig {
+  const isGirl = characterType === 'girl';
+  const ownsDuckFactory = !sharedDuckFactory;
+  const duckFactory = sharedDuckFactory ?? createRubberDuckFactory();
   const disposables: Array<{ dispose: () => void }> = [];
+  if (ownsDuckFactory) {
+    disposables.push(duckFactory);
+  }
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
     return item;
   };
 
-  // Curated materials matching Ref 2 palette with painterly Ghibli cel-shading & sunlit rim light
+  // Curated materials matching character turnarounds with painterly Ghibli cel-shading & sunlit rim light
   const toonOpts = { coolShadowStrength: 0.36, rimStrength: 0.38, groundAoHeight: 0, celBlend: 0.58 };
-  const skinMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xe4b292, roughness: 0.72, metalness: 0.0 }), toonOpts));
-  const hairMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0x36221a, roughness: 0.88, metalness: 0.0 }), toonOpts));
-  const capYellowMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xe6b844, roughness: 0.78, metalness: 0.0 }), toonOpts));
-  const billOrangeMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xe2702c, roughness: 0.52, metalness: 0.0 }), toonOpts));
-  const sweaterMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0x9c82b8, roughness: 0.84, metalness: 0.0 }), toonOpts));
-  const shortsMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xcb6634, roughness: 0.8, metalness: 0.0 }), toonOpts));
-  const pocketMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0x8e8279, roughness: 0.85, metalness: 0.0 }), toonOpts));
-  const bootMintMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0x82ae95, roughness: 0.36, metalness: 0.04 }), toonOpts));
-  const bootOrangeMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xdb6c2e, roughness: 0.48, metalness: 0.02 }), toonOpts));
+  const skinMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xf1c2a0 : 0xe4b292, roughness: 0.72, metalness: 0.0 }), toonOpts));
+  const hairMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0x7a4e30 : 0x36221a, roughness: 0.88, metalness: 0.0 }), toonOpts));
+  const capYellowMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xf38f3c : 0xe6b844, roughness: 0.78, metalness: 0.0 }), toonOpts));
+  const billOrangeMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xf38f3c : 0xe2702c, roughness: 0.52, metalness: 0.0 }), toonOpts));
+  const sweaterMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xf6cf3e : 0x9c82b8, roughness: 0.84, metalness: 0.0 }), toonOpts));
+  const shortsMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0x266a6e : 0xcb6634, roughness: 0.8, metalness: 0.0 }), toonOpts));
+  const pocketMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xd9a838 : 0x8e8279, roughness: 0.85, metalness: 0.0 }), toonOpts));
+  const bootMintMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xf1eee8 : 0x82ae95, roughness: 0.36, metalness: 0.04 }), toonOpts));
+  const bootOrangeMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: isGirl ? 0xe5dfd4 : 0xdb6c2e, roughness: 0.48, metalness: 0.02 }), toonOpts));
   const strapMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xcc5f2c, roughness: 0.72, metalness: 0.0 }), toonOpts));
   const dragonPinkMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0xd94775, roughness: 0.65, metalness: 0.0 }), toonOpts));
   const dragonGreenMat = track(applyPainterlyToonStyle(new THREE.MeshStandardMaterial({ color: 0x7da942, roughness: 0.68, metalness: 0.0 }), toonOpts));
@@ -750,6 +794,10 @@ export function createBoyCharacter(): BoyCharacterRig {
     satchelGroup.add(leaf);
   }
   upperBodyPivot.add(satchelGroup);
+  if (isGirl) {
+    strap.visible = false;
+    satchelGroup.visible = false;
+  }
 
   // Fallback face details, curls, duck cap, and expressive eyes (hidden once GLB finishes loading)
   const earGeo = track(new THREE.SphereGeometry(0.056, 10, 10));
@@ -773,7 +821,7 @@ export function createBoyCharacter(): BoyCharacterRig {
   mouthCurve.rotation.z = Math.PI * 0.175;
   headGroup.add(mouthCurve);
 
-  const eyeRig = track(createStylizedWhiteEyes(headGroup, { facingPositiveZ: false, zOffset: 0.249 }));
+  const eyeRig = track(createStylizedWhiteEyes(headGroup, { facingPositiveZ: false, zOffset: 0.249, withEyelashes: isGirl }));
 
   const backHairCap = new THREE.Mesh(
     track(new THREE.SphereGeometry(0.265, 18, 16, 0, Math.PI * 2, 0, Math.PI * 0.68)),
@@ -870,6 +918,29 @@ export function createBoyCharacter(): BoyCharacterRig {
   let satchelSwingZ = 0;
   let satchelVelZ = 0;
 
+  let leftDuckCount = 0;
+  let rightDuckCount = 0;
+  let leftThrowTimer = 0;
+  let rightThrowTimer = 0;
+
+  const fallbackLeftDucks: THREE.Group[] = [];
+  const fallbackRightDucks: THREE.Group[] = [];
+  for (let i = 0; i < 2; i++) {
+    const ld = duckFactory.createDuckMesh(0.46);
+    ld.position.set(0.02, -0.22 + i * 0.04, i === 0 ? -0.05 : -0.14);
+    ld.rotation.set(0.15, i === 0 ? 0.2 : -0.25, i * 0.15);
+    ld.visible = false;
+    leftElbowPivot.add(ld);
+    fallbackLeftDucks.push(ld);
+
+    const rd = duckFactory.createDuckMesh(0.46);
+    rd.position.set(-0.02, -0.22 + i * 0.04, i === 0 ? -0.05 : -0.14);
+    rd.rotation.set(0.15, i === 0 ? -0.2 : 0.25, -i * 0.15);
+    rd.visible = false;
+    rightElbowPivot.add(rd);
+    fallbackRightDucks.push(rd);
+  }
+
   // Rigged GLB state (replaces procedural fallback seamlessly once loaded from /assets/models/boy_character.glb)
   interface RiggedGlbState {
     wrapper: THREE.Group;
@@ -891,26 +962,54 @@ export function createBoyCharacter(): BoyCharacterRig {
       satchel?: THREE.Bone;
       leftUpperArm?: THREE.Bone;
       leftForearm?: THREE.Bone;
+      leftHand?: THREE.Bone;
       rightUpperArm?: THREE.Bone;
       rightForearm?: THREE.Bone;
+      rightHand?: THREE.Bone;
     };
     eyeRig: StylizedEyeRig | null;
+    leftHandDucks: THREE.Group[];
+    rightHandDucks: THREE.Group[];
     headLookYaw: number;
     headLookPitch: number;
     carryBlend: number;
+    leftHoldBlend: number;
+    rightHoldBlend: number;
   }
 
   let glbState: RiggedGlbState | null = null;
   let disposed = false;
+
+  const syncHeldDuckMeshes = () => {
+    for (let i = 0; i < 2; i++) {
+      if (fallbackLeftDucks[i]) fallbackLeftDucks[i].visible = i < leftDuckCount;
+      if (fallbackRightDucks[i]) fallbackRightDucks[i].visible = i < rightDuckCount;
+      if (glbState) {
+        if (glbState.leftHandDucks[i]) glbState.leftHandDucks[i].visible = i < leftDuckCount;
+        if (glbState.rightHandDucks[i]) glbState.rightHandDucks[i].visible = i < rightDuckCount;
+      }
+    }
+  };
 
   const qCarryLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.98, -0.34, 0.24, 'XYZ'));
   const qCarryLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.22, -0.08, 0, 'XYZ'));
   const qCarryRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.98, 0.34, -0.24, 'XYZ'));
   const qCarryRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.22, 0.08, 0, 'XYZ'));
 
+  const qHoldDuckLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.42, -0.18, 0.14, 'XYZ'));
+  const qHoldDuckLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.62, -0.06, 0, 'XYZ'));
+  const qHoldDuckRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.42, 0.18, -0.14, 'XYZ'));
+  const qHoldDuckRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.62, 0.06, 0, 'XYZ'));
+
+  const qThrowLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.45, -0.1, 0.28, 'XYZ'));
+  const qThrowLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.1, 0, 0, 'XYZ'));
+  const qThrowRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.45, 0.1, -0.28, 'XYZ'));
+  const qThrowRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.1, 0, 0, 'XYZ'));
+
   const gltfLoader = new GLTFLoader();
+  const glbUrl = isGirl ? './assets/models/girl_character.glb' : './assets/models/boy_character.glb';
   gltfLoader.load(
-    './assets/models/boy_character.glb',
+    glbUrl,
     (gltf) => {
       if (disposed) {
         gltf.scene.traverse((obj) => {
@@ -973,8 +1072,39 @@ export function createBoyCharacter(): BoyCharacterRig {
 
       const headBone = boneByName.get('Head');
       const glbEyeRig = headBone
-        ? track(createStylizedWhiteEyes(headBone, { facingPositiveZ: true, zOffset: 0.215, eyeScale: 0.94 }))
+        ? track(
+            createStylizedWhiteEyes(headBone, {
+              facingPositiveZ: true,
+              zOffset: 0.215,
+              eyeScale: 0.94,
+              withEyelashes: isGirl,
+            }),
+          )
         : null;
+
+      const leftHandBone = boneByName.get('LeftHand') ?? boneByName.get('LeftForearm');
+      const rightHandBone = boneByName.get('RightHand') ?? boneByName.get('RightForearm');
+      const glbLeftHandDucks: THREE.Group[] = [];
+      const glbRightHandDucks: THREE.Group[] = [];
+
+      for (let i = 0; i < 2; i++) {
+        if (leftHandBone) {
+          const d = duckFactory.createDuckMesh(0.44);
+          d.position.set(0.025 + i * 0.025, -0.055 + i * 0.045, 0.05 + i * 0.095);
+          d.rotation.set(0.18, Math.PI + (i === 0 ? -0.25 : 0.28), i * 0.14);
+          d.visible = i < leftDuckCount;
+          leftHandBone.add(d);
+          glbLeftHandDucks.push(d);
+        }
+        if (rightHandBone) {
+          const d = duckFactory.createDuckMesh(0.44);
+          d.position.set(-0.025 - i * 0.025, -0.055 + i * 0.045, 0.05 + i * 0.095);
+          d.rotation.set(0.18, Math.PI + (i === 0 ? 0.25 : -0.28), -i * 0.14);
+          d.visible = i < rightDuckCount;
+          rightHandBone.add(d);
+          glbRightHandDucks.push(d);
+        }
+      }
 
       glbState = {
         wrapper,
@@ -996,18 +1126,25 @@ export function createBoyCharacter(): BoyCharacterRig {
           satchel: boneByName.get('Satchel'),
           leftUpperArm: boneByName.get('LeftUpperArm'),
           leftForearm: boneByName.get('LeftForearm'),
+          leftHand: boneByName.get('LeftHand'),
           rightUpperArm: boneByName.get('RightUpperArm'),
           rightForearm: boneByName.get('RightForearm'),
+          rightHand: boneByName.get('RightHand'),
         },
         eyeRig: glbEyeRig,
+        leftHandDucks: glbLeftHandDucks,
+        rightHandDucks: glbRightHandDucks,
         headLookYaw: 0,
         headLookPitch: 0,
         carryBlend: 0,
+        leftHoldBlend: 0,
+        rightHoldBlend: 0,
       };
 
       // Hide procedural fallback once rigged GLB is mounted
       bodyGroup.visible = false;
       root.add(wrapper);
+      syncHeldDuckMeshes();
     },
     undefined,
     (err) => {
@@ -1100,17 +1237,52 @@ export function createBoyCharacter(): BoyCharacterRig {
 
       mixer.update(safeDt);
 
-      // 2. Smoothly blend upper-body cradling pose on arm bones when carrying a red stone
+      const safeThrowDt = safeDt;
+      leftThrowTimer = Math.max(0, leftThrowTimer - safeThrowDt);
+      rightThrowTimer = Math.max(0, rightThrowTimer - safeThrowDt);
+
+      // 2. Smoothly blend upper-body cradling pose on arm bones when carrying a red stone, holding ducks, or throwing
       glbState.carryBlend = THREE.MathUtils.lerp(
         glbState.carryBlend,
         carrying ? 1 : 0,
         1 - Math.exp(-14 * safeDt),
       );
+      glbState.leftHoldBlend = THREE.MathUtils.lerp(
+        glbState.leftHoldBlend,
+        !carrying && leftDuckCount > 0 ? 1 : 0,
+        1 - Math.exp(-14 * safeDt),
+      );
+      glbState.rightHoldBlend = THREE.MathUtils.lerp(
+        glbState.rightHoldBlend,
+        !carrying && rightDuckCount > 0 ? 1 : 0,
+        1 - Math.exp(-14 * safeDt),
+      );
+
       if (glbState.carryBlend > 0.01) {
         bones.leftUpperArm?.quaternion.slerp(qCarryLeftUpper, glbState.carryBlend);
         bones.leftForearm?.quaternion.slerp(qCarryLeftFore, glbState.carryBlend);
         bones.rightUpperArm?.quaternion.slerp(qCarryRightUpper, glbState.carryBlend);
         bones.rightForearm?.quaternion.slerp(qCarryRightFore, glbState.carryBlend);
+      } else {
+        if (glbState.leftHoldBlend > 0.01) {
+          bones.leftUpperArm?.quaternion.slerp(qHoldDuckLeftUpper, glbState.leftHoldBlend);
+          bones.leftForearm?.quaternion.slerp(qHoldDuckLeftFore, glbState.leftHoldBlend);
+        }
+        if (glbState.rightHoldBlend > 0.01) {
+          bones.rightUpperArm?.quaternion.slerp(qHoldDuckRightUpper, glbState.rightHoldBlend);
+          bones.rightForearm?.quaternion.slerp(qHoldDuckRightFore, glbState.rightHoldBlend);
+        }
+      }
+
+      if (leftThrowTimer > 0) {
+        const tw = Math.sin((leftThrowTimer / 0.24) * Math.PI);
+        bones.leftUpperArm?.quaternion.slerp(qThrowLeftUpper, tw * 0.9);
+        bones.leftForearm?.quaternion.slerp(qThrowLeftFore, tw * 0.9);
+      }
+      if (rightThrowTimer > 0) {
+        const tw = Math.sin((rightThrowTimer / 0.24) * Math.PI);
+        bones.rightUpperArm?.quaternion.slerp(qThrowRightUpper, tw * 0.9);
+        bones.rightForearm?.quaternion.slerp(qThrowRightFore, tw * 0.9);
       }
 
       // 3. Turn banking + subtle forward lean on Spine
@@ -1121,12 +1293,12 @@ export function createBoyCharacter(): BoyCharacterRig {
         bones.spine.rotation.z += bankZ;
       }
 
-      // 4. Secondary spring bounce on Satchel; keep Cap firmly seated with tiny vertical nod only
+      // 4. Secondary spring bounce on Satchel; keep Boy Cap seated with tiny nod, and keep Girl bucket hat firmly rigid to Head
       if (bones.satchel) {
         bones.satchel.rotation.x = satchelSwingX * 0.55;
         bones.satchel.rotation.z = satchelSwingZ * 0.45;
       }
-      if (bones.cap) {
+      if (bones.cap && !isGirl) {
         const capBounce = grounded
           ? Math.sin(elapsed * 10.5) * Math.min(speed * 0.004, 0.015)
           : THREE.MathUtils.clamp(-vy * 0.005, -0.02, 0.02);
@@ -1282,6 +1454,15 @@ export function createBoyCharacter(): BoyCharacterRig {
     leftLegPivot,
     rightLegPivot,
     carryAnchor,
+    updateHeldDucks: (leftCount: number, rightCount: number) => {
+      leftDuckCount = Math.max(0, Math.min(2, leftCount));
+      rightDuckCount = Math.max(0, Math.min(2, rightCount));
+      syncHeldDuckMeshes();
+    },
+    triggerThrowAnim: (hand: 'left' | 'right') => {
+      if (hand === 'left') leftThrowTimer = 0.24;
+      else rightThrowTimer = 0.24;
+    },
     updateAnimation,
     dispose: () => {
       disposed = true;

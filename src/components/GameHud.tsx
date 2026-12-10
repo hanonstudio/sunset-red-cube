@@ -1,11 +1,13 @@
-import React from 'react';
-import type { HudSnapshot } from '../game/types';
+import React, { useState } from 'react';
+import type { CharacterKind, HudSnapshot } from '../game/types';
 
 interface GameHudProps {
   hud: HudSnapshot;
   onToggleMute: () => void;
   onPause: () => void;
   onInteract: () => void;
+  onThrowDuck: () => void;
+  onSwitchCharacter: (character: CharacterKind) => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -13,56 +15,142 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onPause,
   onInteract,
+  onThrowDuck,
+  onSwitchCharacter,
 }) => {
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  const handleCopyInvite = async () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', hud.roomCode);
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 1600);
+    } catch {
+      // Clipboard blocked in restricted iframe
+    }
+  };
+
+  const totalHeldDucks = hud.leftHandDucks + hud.rightHandDucks;
+  const bothHandsFree = totalHeldDucks === 0 && !hud.carryingStone;
+
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-6">
       {/* Top Perimeter Clusters */}
       <div className="flex items-start justify-between gap-4">
-        {/* Top-left: World-matched Stone & Stack Status */}
-        <div
-          className="flex items-center gap-5 px-4 py-2.5 rounded-xl border-2 border-[#3a495e] bg-[#f7eedc]/95 shadow-[0_3px_0_rgba(44,58,78,0.82)] text-[#253244]"
-        >
-          <div className="flex items-center gap-2.5">
-            <svg viewBox="0 0 24 24" className="w-6 h-6 shrink-0" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="3" fill="#c94538" stroke="#2c3a4e" strokeWidth="2" />
-              <rect x="6" y="6" width="12" height="12" rx="1.5" fill="none" stroke="#f4b595" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="2.2" fill="#f4b595" />
-            </svg>
-            <div className="leading-tight">
-              <div className="text-[11px] font-bold tracking-wider uppercase text-[#56677d]">
-                Stones Found
+        {/* Top-left: Health Points, Left/Right Hand Ducks, Stones & Room Presence */}
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Life Points & Opponent Bar */}
+          <div className="flex items-center gap-4 px-4 py-2.5 rounded-xl border-2 border-[#3a495e] bg-[#f7eedc]/95 shadow-[0_3px_0_rgba(44,58,78,0.82)] text-[#253244]">
+            <div className="min-w-[104px]">
+              <div className="flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-[#56677d]">
+                <span>{hud.playerName}</span>
+                <span className="tabular-nums text-[#b8372b]" data-testid="player-hp">
+                  {hud.hp}/{hud.maxHp} HP
+                </span>
               </div>
-              <div className="text-xl font-bold tabular-nums text-[#253244]" data-testid="stones-found">
-                {hud.stonesFound} / {hud.totalStones}
+              <div className="mt-1 h-2.5 w-full rounded-sm bg-[#e4d5bc] border border-[#3a495e] overflow-hidden">
+                <div
+                  className="h-full bg-[#d24739] transition-all duration-200"
+                  style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
+                />
+              </div>
+            </div>
+
+            {hud.opponentHp !== null && hud.opponentName && (
+              <>
+                <div className="w-px h-8 bg-[#cbb899]" aria-hidden="true" />
+                <div className="min-w-[104px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold tracking-wider uppercase text-[#56677d]">
+                    <span className="truncate max-w-[78px]">{hud.opponentName}</span>
+                    <span className="tabular-nums text-[#253244]" data-testid="opponent-hp">
+                      {hud.opponentHp}/{hud.maxHp}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-2.5 w-full rounded-sm bg-[#e4d5bc] border border-[#3a495e] overflow-hidden">
+                    <div
+                      className="h-full bg-[#e3862f] transition-all duration-200"
+                      style={{ width: `${Math.max(0, Math.min(100, (hud.opponentHp / hud.maxHp) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Left / Right Hand Duck Capacity + Red Cube Shield Status */}
+          <div className="flex items-center gap-3.5 px-3.5 py-2 rounded-xl border-2 border-[#3a495e] bg-[#f7eedc]/95 shadow-[0_3px_0_rgba(44,58,78,0.82)] text-[#253244]">
+            <div className="flex items-center gap-2">
+              <svg viewBox="0 0 24 24" className="w-6 h-6 shrink-0" aria-hidden="true">
+                <ellipse cx="12" cy="14.5" rx="7.5" ry="5.5" fill="#f7cf34" stroke="#2c3a4e" strokeWidth="1.8" />
+                <circle cx="14.5" cy="8.5" r="4" fill="#f7cf34" stroke="#2c3a4e" strokeWidth="1.8" />
+                <ellipse cx="18.8" cy="9" rx="2.3" ry="1.2" fill="#ec7324" stroke="#2c3a4e" strokeWidth="1.4" />
+                <circle cx="15.5" cy="8" r="1" fill="#fffef8" />
+              </svg>
+              <div className="leading-tight">
+                <div className="text-[10px] font-bold tracking-wider uppercase text-[#56677d]">
+                  Ducks (L / R)
+                </div>
+                <div className="text-sm font-bold tabular-nums text-[#253244]" data-testid="ducks-held">
+                  {hud.leftHandDucks}/2 · {hud.rightHandDucks}/2
+                </div>
+              </div>
+            </div>
+
+            <div className="w-px h-7 bg-[#cbb899]" aria-hidden="true" />
+
+            <div className="flex items-center gap-2">
+              <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="3" fill="#c94538" stroke="#2c3a4e" strokeWidth="2" />
+                <rect x="6" y="6" width="12" height="12" rx="1.5" fill="none" stroke="#f4b595" strokeWidth="1.5" />
+              </svg>
+              <div className="leading-tight">
+                <div className="text-[10px] font-bold tracking-wider uppercase text-[#56677d]">
+                  {hud.carryingStone ? 'Shielding' : bothHandsFree ? 'Hands Free' : 'Hands Busy'}
+                </div>
+                <div className="text-sm font-bold tabular-nums text-[#253244]" data-testid="stones-found">
+                  {hud.stonesFound}/{hud.totalStones}
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="w-px h-8 bg-[#cbb899]" aria-hidden="true" />
+          {/* Compact Multiplayer Room & Character Switcher */}
+          <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 border-[#3a495e] bg-[#f7eedc]/95 shadow-[0_3px_0_rgba(44,58,78,0.82)] text-[#253244]">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleCopyInvite();
+              }}
+              title="Copy room invite link"
+              className="text-left leading-tight cursor-pointer hover:opacity-80"
+            >
+              <div className="text-[10px] font-bold tracking-wider uppercase text-[#56677d]">
+                {copiedInvite ? 'Link Copied' : `Room: ${hud.roomCode}`}
+              </div>
+              <div className="text-sm font-bold tabular-nums" data-testid="player-count">
+                {hud.playerCount} {hud.playerCount === 1 ? 'Player' : 'Players'}
+              </div>
+            </button>
 
-          <div className="flex items-center gap-2.5">
-            <svg viewBox="0 0 24 24" className="w-6 h-6 shrink-0" aria-hidden="true">
-              <rect x="7" y="15" width="10" height="6" rx="1" fill="#c94538" stroke="#2c3a4e" strokeWidth="1.8" />
-              <rect x="7" y="9" width="10" height="6" rx="1" fill="#d95344" stroke="#2c3a4e" strokeWidth="1.8" />
-              <rect
-                x="7"
-                y="3"
-                width="10"
-                height="6"
-                rx="1"
-                fill={hud.tallestStack >= 3 ? '#e8b948' : '#e56655'}
-                stroke="#2c3a4e"
-                strokeWidth="1.8"
-              />
-            </svg>
-            <div className="leading-tight">
-              <div className="text-[11px] font-bold tracking-wider uppercase text-[#56677d]">
-                Tallest Stack
-              </div>
-              <div className="text-xl font-bold tabular-nums text-[#253244]" data-testid="tallest-stack">
-                {hud.tallestStack}
-              </div>
-            </div>
+            <div className="w-px h-7 bg-[#cbb899]" aria-hidden="true" />
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-switch-character"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSwitchCharacter(hud.character === 'boy' ? 'girl' : 'boy');
+              }}
+              title="Switch between Boy and Girl"
+              className="px-2.5 py-1.5 rounded-lg border border-[#3a495e] bg-[#efe3cb] hover:bg-[#e5d2ad] text-xs font-bold cursor-pointer transition-colors"
+            >
+              {hud.character === 'boy' ? 'Boy' : 'Girl'}
+            </button>
           </div>
         </div>
 
@@ -113,46 +201,84 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* Bottom Contextual Interaction Cue + Quiet Controls Strip */}
+      {/* Round Winner Banner */}
+      {hud.winnerName && (
+        <div className="self-center px-6 py-3 rounded-2xl border-2 border-[#34231f] bg-[#ffe88c] shadow-[0_5px_0_#34231f] text-center text-[#1f2b3d]">
+          <div className="text-xs font-bold uppercase tracking-wider text-[#8f4c12]">Round Complete</div>
+          <div className="font-display text-2xl font-bold">{hud.winnerName} Wins!</div>
+        </div>
+      )}
+
+      {/* Bottom Contextual Interaction Cue + Throw Duck Action + Quiet Controls Strip */}
       <div className="flex flex-col items-center gap-2.5">
-        {hud.interactHint.mode !== 'none' && (
-          <div className="pointer-events-auto">
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onInteract();
-              }}
-              data-testid="interact-prompt"
-              className={`px-4 py-2 rounded-xl border-2 shadow-[0_3px_0_rgba(44,58,78,0.82)] flex items-center gap-3 cursor-pointer transition-colors ${
-                hud.interactHint.mode === 'too_high' || hud.interactHint.mode === 'blocked'
-                  ? 'border-[#8f382e] bg-[#fdf0eb]/95 text-[#6e241b]'
-                  : 'border-[#3a495e] bg-[#f7eedc]/95 hover:bg-[#efe1c6] text-[#253244]'
-              }`}
-            >
-              <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#253244] text-[#fffaf2] text-xs font-bold">
-                E
-              </span>
-              <div className="text-left leading-tight">
-                <div className="text-sm font-bold">{hud.interactHint.label}</div>
-                {hud.interactHint.sublabel && (
-                  <div className="text-xs font-medium opacity-85">{hud.interactHint.sublabel}</div>
-                )}
-              </div>
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {hud.interactHint.mode !== 'none' && (
+            <div className="pointer-events-auto">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onInteract();
+                }}
+                data-testid="interact-prompt"
+                className={`px-4 py-2 rounded-xl border-2 shadow-[0_3px_0_rgba(44,58,78,0.82)] flex items-center gap-3 cursor-pointer transition-colors ${
+                  hud.interactHint.mode === 'too_high' ||
+                  hud.interactHint.mode === 'blocked' ||
+                  hud.interactHint.mode === 'hands_full'
+                    ? 'border-[#8f382e] bg-[#fdf0eb]/95 text-[#6e241b]'
+                    : 'border-[#3a495e] bg-[#f7eedc]/95 hover:bg-[#efe1c6] text-[#253244]'
+                }`}
+              >
+                <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#253244] text-[#fffaf2] text-xs font-bold">
+                  E
+                </span>
+                <div className="text-left leading-tight">
+                  <div className="text-sm font-bold">{hud.interactHint.label}</div>
+                  {hud.interactHint.sublabel && (
+                    <div className="text-xs font-medium opacity-85">{hud.interactHint.sublabel}</div>
+                  )}
+                </div>
+              </button>
+            </div>
+          )}
+
+          {totalHeldDucks > 0 && !hud.carryingStone && (
+            <div className="pointer-events-auto">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="throw-duck-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onThrowDuck();
+                }}
+                className="px-4 py-2 rounded-xl border-2 border-[#34231f] bg-[#f7cf34] hover:bg-[#eec11d] shadow-[0_3px_0_#34231f] text-[#1f2b3d] flex items-center gap-2.5 cursor-pointer transition-colors"
+              >
+                <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#34231f] text-[#fffaf2] text-xs font-bold">
+                  Q
+                </span>
+                <div className="text-left leading-tight">
+                  <div className="text-sm font-bold">Throw Duck ({totalHeldDucks})</div>
+                  <div className="text-xs font-medium opacity-85">Click or press Q</div>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
 
         <p
-          className="text-xs font-semibold text-[#253244] tracking-wide"
+          className="text-xs font-semibold text-[#253244] tracking-wide text-center"
           style={{ textShadow: '0 1px 6px rgba(255, 250, 238, 0.92)' }}
         >
           {hud.carryingStone
-            ? 'Carrying Red Stone · E Place / Stack · Space Jump · Arrows Move'
-            : 'Arrows Move · Space Jump · E Pick Up Stone · Stand on a stone to stack 3 high'}
+            ? 'Holding Red Block (Shields Ducks) · E Place · Space Jump · Arrows Move'
+            : totalHeldDucks > 0
+              ? 'Click / Q Throw Duck · E Grab More (2/hand max) · Throw ducks to free hands for Red Blocks'
+              : 'E Grab Pond Ducks (2/hand) or Red Blocks · Hide behind stone ruins or red blocks'}
         </p>
       </div>
     </div>
   );
 };
+

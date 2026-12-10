@@ -1,11 +1,13 @@
-import React from 'react';
-import type { HudSnapshot } from '../game/types';
+import React, { useState } from 'react';
+import type { CharacterKind, HudSnapshot } from '../game/types';
 
 interface PauseModalProps {
   hud: HudSnapshot;
   onResume: () => void;
   onRestart: () => void;
   onTitle: () => void;
+  onSelectCharacter: (character: CharacterKind) => void;
+  onJoinRoom: (roomCode: string) => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
@@ -13,7 +15,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onRestart,
   onTitle,
+  onSelectCharacter,
+  onJoinRoom,
 }) => {
+  const [roomInput, setRoomInput] = useState(hud.roomCode);
+
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#253244]/45 p-6">
       <div
@@ -26,27 +32,83 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           Resting by the Ruins
         </h2>
         <p className="mt-1.5 text-sm text-center text-[#52647a]">
-          Take your time — there are no timers here.
+          Room {hud.roomCode} · {hud.playerCount} {hud.playerCount === 1 ? 'player' : 'players'} here
         </p>
 
         <div className="mt-5 grid grid-cols-2 gap-3">
           <div className="rounded-xl border border-[#cbb899] bg-[#efe3cb] p-3 text-center">
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#56677d]">
-              Stones Found
+              Your HP
             </div>
-            <div className="mt-0.5 text-2xl font-bold tabular-nums">
-              {hud.stonesFound} / {hud.totalStones}
+            <div className="mt-0.5 text-2xl font-bold tabular-nums text-[#b8372b]">
+              {hud.hp} / {hud.maxHp}
             </div>
           </div>
           <div className="rounded-xl border border-[#cbb899] bg-[#efe3cb] p-3 text-center">
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#56677d]">
-              Tallest Stack
+              {hud.opponentName ?? 'Stones'}
             </div>
-            <div className="mt-0.5 text-2xl font-bold tabular-nums">{hud.tallestStack}</div>
+            <div className="mt-0.5 text-2xl font-bold tabular-nums">
+              {hud.opponentHp !== null ? `${hud.opponentHp} / ${hud.maxHp}` : `${hud.stonesFound}/${hud.totalStones}`}
+            </div>
           </div>
         </div>
 
-        <div className="mt-6 flex flex-col gap-2.5">
+        {/* Character Switch inside Pause */}
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectCharacter('boy');
+            }}
+            className={`py-2 rounded-lg text-xs font-bold border-2 cursor-pointer transition-colors ${
+              hud.character === 'boy'
+                ? 'border-[#34231f] bg-[#e6b844] text-[#1f2b3d]'
+                : 'border-[#cbb899] bg-[#efe3cb] text-[#52647a] hover:bg-[#e7d6b5]'
+            }`}
+          >
+            Duck Cap Boy
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSelectCharacter('girl');
+            }}
+            className={`py-2 rounded-lg text-xs font-bold border-2 cursor-pointer transition-colors ${
+              hud.character === 'girl'
+                ? 'border-[#34231f] bg-[#f6cf3e] text-[#1f2b3d]'
+                : 'border-[#cbb899] bg-[#efe3cb] text-[#52647a] hover:bg-[#e7d6b5]'
+            }`}
+          >
+            Bucket Hat Girl
+          </button>
+        </div>
+
+        {/* Switch Room */}
+        <div className="mt-3 flex gap-2">
+          <input
+            type="text"
+            value={roomInput}
+            maxLength={16}
+            onChange={(e) => setRoomInput(e.target.value)}
+            placeholder="Room code"
+            className="flex-1 min-w-0 px-3 py-2 rounded-lg border-2 border-[#cbb899] bg-[#fffaf0] text-sm font-semibold text-[#1f2b3d] focus:outline-none focus:border-[#3a495e]"
+          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onJoinRoom(roomInput);
+            }}
+            className="px-3.5 py-2 rounded-lg border-2 border-[#3a495e] bg-[#efe3cb] hover:bg-[#e4d2ae] text-xs font-bold cursor-pointer"
+          >
+            Switch
+          </button>
+        </div>
+
+        <div className="mt-5 flex flex-col gap-2.5">
           <button
             type="button"
             data-start="true"
