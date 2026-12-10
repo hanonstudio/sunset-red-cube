@@ -425,6 +425,27 @@ function makeQuatTrack(
   return new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values);
 }
 
+function easeCosine(t: number): number {
+  return 0.5 - 0.5 * Math.cos(Math.PI * THREE.MathUtils.clamp(t, 0, 1));
+}
+
+function makeSmoothLoopTrack(
+  boneName: string,
+  duration: number,
+  steps: number,
+  samplePose: (phaseRad: number, t: number) => [number, number, number],
+): THREE.QuaternionKeyframeTrack {
+  const times: number[] = [];
+  const values: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    times.push(t * duration);
+    const [rx, ry, rz] = samplePose(t * Math.PI * 2, t);
+    values.push(...eulerQuatArray(rx, ry, rz));
+  }
+  return new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values);
+}
+
 /**
  * Generates clean looping AnimationClips (Idle, Walk, Run, Jump, Carry) bound to the 21-bone rig.
  * Coordinate reminder (+Z forward, +Y up, +X left):
@@ -432,239 +453,194 @@ function makeQuatTrack(
  * - Positive X rotation on knees/shins bends backward (-Z)
  */
 export function buildBoyAnimationClips(): THREE.AnimationClip[] {
-  // 1. IDLE (2.4s calm breathing & relaxed A-pose matching turnaround reference)
-  const idleTimes = [0, 0.6, 1.2, 1.8, 2.4];
-  const idleClip = new THREE.AnimationClip('Idle', 2.4, [
-    new THREE.VectorKeyframeTrack('Hips.position', idleTimes, [
-      0, 0.56, 0,
-      0, 0.556, 0,
-      0, 0.564, 0,
-      0, 0.556, 0,
-      0, 0.56, 0,
+  // 1. IDLE (2.6s calm breathing & relaxed natural A-pose)
+  const idleSteps = 8;
+  const idleDur = 2.6;
+  const idleHipsTimes: number[] = [];
+  const idleHipsValues: number[] = [];
+  for (let i = 0; i <= idleSteps; i++) {
+    const t = i / idleSteps;
+    const p = t * Math.PI * 2;
+    idleHipsTimes.push(t * idleDur);
+    idleHipsValues.push(0, 0.56 + Math.sin(p) * 0.0045, 0);
+  }
+  const idleClip = new THREE.AnimationClip('Idle', idleDur, [
+    new THREE.VectorKeyframeTrack('Hips.position', idleHipsTimes, idleHipsValues),
+    makeSmoothLoopTrack('Spine', idleDur, idleSteps, (p) => [
+      0.012 + Math.sin(p) * 0.008,
+      Math.sin(p * 0.5) * 0.012,
+      0,
     ]),
-    makeQuatTrack('Spine', idleTimes, [
-      [0.01, 0, 0],
-      [0.02, 0.01, 0],
-      [0.01, 0, 0],
-      [0.02, -0.01, 0],
-      [0.01, 0, 0],
+    makeSmoothLoopTrack('Head', idleDur, idleSteps, (p) => [
+      0.008 - Math.sin(p) * 0.01,
+      Math.sin(p) * 0.024,
+      0,
     ]),
-    makeQuatTrack('Head', idleTimes, [
-      [0.01, 0, 0],
-      [-0.005, 0.025, 0],
-      [0.015, 0, 0],
-      [-0.005, -0.025, 0],
-      [0.01, 0, 0],
+    makeSmoothLoopTrack('LeftUpperArm', idleDur, idleSteps, (p) => [
+      -0.05 + Math.sin(p) * 0.018,
+      0.02,
+      -0.11 - Math.cos(p) * 0.016,
     ]),
-    makeQuatTrack('LeftUpperArm', idleTimes, [
-      [-0.03, 0, -0.06],
-      [-0.02, 0, -0.08],
-      [-0.04, 0, -0.05],
-      [-0.02, 0, -0.08],
-      [-0.03, 0, -0.06],
+    makeSmoothLoopTrack('RightUpperArm', idleDur, idleSteps, (p) => [
+      -0.05 - Math.sin(p) * 0.018,
+      -0.02,
+      0.11 + Math.cos(p) * 0.016,
     ]),
-    makeQuatTrack('RightUpperArm', idleTimes, [
-      [-0.03, 0, 0.06],
-      [-0.02, 0, 0.08],
-      [-0.04, 0, 0.05],
-      [-0.02, 0, 0.08],
-      [-0.03, 0, 0.06],
+    makeSmoothLoopTrack('LeftForearm', idleDur, idleSteps, (p) => [
+      -0.16 - Math.sin(p) * 0.022,
+      -0.06,
+      0,
     ]),
-    makeQuatTrack('LeftForearm', idleTimes, [
-      [-0.08, -0.05, 0],
-      [-0.10, -0.05, 0],
-      [-0.08, -0.05, 0],
-      [-0.10, -0.05, 0],
-      [-0.08, -0.05, 0],
-    ]),
-    makeQuatTrack('RightForearm', idleTimes, [
-      [-0.08, 0.05, 0],
-      [-0.10, 0.05, 0],
-      [-0.08, 0.05, 0],
-      [-0.10, 0.05, 0],
-      [-0.08, 0.05, 0],
+    makeSmoothLoopTrack('RightForearm', idleDur, idleSteps, (p) => [
+      -0.16 + Math.sin(p) * 0.022,
+      0.06,
+      0,
     ]),
   ]);
 
-  // 2. WALK (0.8s cheerful stride)
-  const walkTimes = [0, 0.2, 0.4, 0.6, 0.8];
-  const walkClip = new THREE.AnimationClip('Walk', 0.8, [
-    new THREE.VectorKeyframeTrack('Hips.position', walkTimes, [
-      0, 0.56, 0,
-      0, 0.585, 0,
-      0, 0.56, 0,
-      0, 0.585, 0,
-      0, 0.56, 0,
+  // 2. WALK (0.8s smooth eased stride; at t=0 LeftThigh forward -Z/+Z, RightThigh backward)
+  const walkSteps = 8;
+  const walkDur = 0.8;
+  const walkHipsTimes: number[] = [];
+  const walkHipsValues: number[] = [];
+  for (let i = 0; i <= walkSteps; i++) {
+    const t = i / walkSteps;
+    const p = t * Math.PI * 2;
+    walkHipsTimes.push(t * walkDur);
+    walkHipsValues.push(0, 0.56 + (0.5 - 0.5 * Math.cos(p * 2)) * 0.026, 0);
+  }
+  const walkClip = new THREE.AnimationClip('Walk', walkDur, [
+    new THREE.VectorKeyframeTrack('Hips.position', walkHipsTimes, walkHipsValues),
+    makeSmoothLoopTrack('Hips', walkDur, walkSteps, (p) => [
+      0.018,
+      Math.cos(p) * 0.055,
+      Math.cos(p) * 0.016,
     ]),
-    makeQuatTrack('Hips', walkTimes, [
-      [0.02, 0.05, 0.015],
-      [0.015, 0, 0],
-      [0.02, -0.05, -0.015],
-      [0.015, 0, 0],
-      [0.02, 0.05, 0.015],
+    makeSmoothLoopTrack('Spine', walkDur, walkSteps, (p) => [
+      0.025 + Math.sin(p * 2) * 0.008,
+      0,
+      0,
     ]),
-    makeQuatTrack('Spine', walkTimes, [
-      [0.03, 0, 0],
-      [0.02, 0, 0],
-      [0.03, 0, 0],
-      [0.02, 0, 0],
-      [0.03, 0, 0],
+    makeSmoothLoopTrack('Chest', walkDur, walkSteps, (p) => [
+      0.028,
+      -Math.cos(p) * 0.075,
+      -Math.cos(p) * 0.014,
     ]),
-    makeQuatTrack('Chest', walkTimes, [
-      [0.03, -0.06, 0],
-      [0.02, 0, 0],
-      [0.03, 0.06, 0],
-      [0.02, 0, 0],
-      [0.03, -0.06, 0],
+    makeSmoothLoopTrack('Head', walkDur, walkSteps, (p) => [
+      -0.015 + Math.cos(p * 2) * 0.01,
+      Math.cos(p) * 0.02,
+      0,
     ]),
-    makeQuatTrack('Head', walkTimes, [
-      [-0.02, 0, 0],
-      [0.0, 0, 0],
-      [-0.02, 0, 0],
-      [0.0, 0, 0],
-      [-0.02, 0, 0],
+    makeSmoothLoopTrack('LeftThigh', walkDur, walkSteps, (p) => [
+      -0.02 - Math.cos(p) * 0.42,
+      0,
+      0,
     ]),
-    makeQuatTrack('LeftThigh', walkTimes, [
-      [-0.44, 0, 0],
-      [0.04, 0, 0],
-      [0.40, 0, 0],
-      [-0.12, 0, 0],
-      [-0.44, 0, 0],
+    makeSmoothLoopTrack('LeftShin', walkDur, walkSteps, (p) => {
+      const swingLift = Math.max(0, -Math.sin(p));
+      return [0.12 + easeCosine(swingLift) * 0.42, 0, 0];
+    }),
+    makeSmoothLoopTrack('RightThigh', walkDur, walkSteps, (p) => [
+      -0.02 + Math.cos(p) * 0.42,
+      0,
+      0,
     ]),
-    makeQuatTrack('LeftShin', walkTimes, [
-      [0.14, 0, 0],
-      [0.06, 0, 0],
-      [0.24, 0, 0],
-      [0.48, 0, 0],
-      [0.14, 0, 0],
+    makeSmoothLoopTrack('RightShin', walkDur, walkSteps, (p) => {
+      const swingLift = Math.max(0, Math.sin(p));
+      return [0.12 + easeCosine(swingLift) * 0.42, 0, 0];
+    }),
+    // Arms swing naturally in opposition to legs (LeftArm back when LeftLeg forward)
+    makeSmoothLoopTrack('LeftUpperArm', walkDur, walkSteps, (p) => [
+      -0.04 + Math.cos(p) * 0.34,
+      Math.cos(p) * 0.04,
+      -0.11 - Math.sin(p) * 0.03,
     ]),
-    makeQuatTrack('RightThigh', walkTimes, [
-      [0.40, 0, 0],
-      [-0.12, 0, 0],
-      [-0.44, 0, 0],
-      [0.04, 0, 0],
-      [0.40, 0, 0],
+    makeSmoothLoopTrack('LeftForearm', walkDur, walkSteps, (p) => [
+      -0.24 + Math.cos(p) * 0.11,
+      -0.07,
+      0,
     ]),
-    makeQuatTrack('RightShin', walkTimes, [
-      [0.24, 0, 0],
-      [0.48, 0, 0],
-      [0.14, 0, 0],
-      [0.06, 0, 0],
-      [0.24, 0, 0],
+    makeSmoothLoopTrack('RightUpperArm', walkDur, walkSteps, (p) => [
+      -0.04 - Math.cos(p) * 0.34,
+      -Math.cos(p) * 0.04,
+      0.11 + Math.sin(p) * 0.03,
     ]),
-    makeQuatTrack('LeftUpperArm', walkTimes, [
-      [0.28, 0, -0.08],
-      [0, 0, -0.10],
-      [-0.34, 0, -0.08],
-      [0, 0, -0.10],
-      [0.28, 0, -0.08],
-    ]),
-    makeQuatTrack('LeftForearm', walkTimes, [
-      [-0.14, -0.06, 0],
-      [-0.20, -0.06, 0],
-      [-0.30, -0.06, 0],
-      [-0.20, -0.06, 0],
-      [-0.14, -0.06, 0],
-    ]),
-    makeQuatTrack('RightUpperArm', walkTimes, [
-      [-0.34, 0, 0.08],
-      [0, 0, 0.10],
-      [0.28, 0, 0.08],
-      [0, 0, 0.10],
-      [-0.34, 0, 0.08],
-    ]),
-    makeQuatTrack('RightForearm', walkTimes, [
-      [-0.30, 0.06, 0],
-      [-0.20, 0.06, 0],
-      [-0.14, 0.06, 0],
-      [-0.20, 0.06, 0],
-      [-0.30, 0.06, 0],
+    makeSmoothLoopTrack('RightForearm', walkDur, walkSteps, (p) => [
+      -0.24 - Math.cos(p) * 0.11,
+      0.07,
+      0,
     ]),
   ]);
 
-  // 3. RUN (0.52s energetic playful run)
-  const runTimes = [0, 0.13, 0.26, 0.39, 0.52];
-  const runClip = new THREE.AnimationClip('Run', 0.52, [
-    new THREE.VectorKeyframeTrack('Hips.position', runTimes, [
-      0, 0.54, 0,
-      0, 0.59, 0,
-      0, 0.54, 0,
-      0, 0.59, 0,
-      0, 0.54, 0,
+  // 3. RUN (0.52s energetic eased run)
+  const runSteps = 8;
+  const runDur = 0.52;
+  const runHipsTimes: number[] = [];
+  const runHipsValues: number[] = [];
+  for (let i = 0; i <= runSteps; i++) {
+    const t = i / runSteps;
+    const p = t * Math.PI * 2;
+    runHipsTimes.push(t * runDur);
+    runHipsValues.push(0, 0.54 + (0.5 - 0.5 * Math.cos(p * 2)) * 0.052, 0);
+  }
+  const runClip = new THREE.AnimationClip('Run', runDur, [
+    new THREE.VectorKeyframeTrack('Hips.position', runHipsTimes, runHipsValues),
+    makeSmoothLoopTrack('Spine', runDur, runSteps, (p) => [
+      0.075,
+      Math.cos(p) * 0.065,
+      0,
     ]),
-    makeQuatTrack('Spine', runTimes, [
-      [0.08, 0.06, 0],
-      [0.06, 0, 0],
-      [0.08, -0.06, 0],
-      [0.06, 0, 0],
-      [0.08, 0.06, 0],
+    makeSmoothLoopTrack('Chest', runDur, runSteps, (p) => [
+      0.04,
+      -Math.cos(p) * 0.09,
+      0,
     ]),
-    makeQuatTrack('Head', runTimes, [
-      [-0.04, 0, 0],
-      [-0.02, 0, 0],
-      [-0.04, 0, 0],
-      [-0.02, 0, 0],
-      [-0.04, 0, 0],
+    makeSmoothLoopTrack('Head', runDur, runSteps, (p) => [
+      -0.04 + Math.cos(p * 2) * 0.015,
+      0,
+      0,
     ]),
-    makeQuatTrack('LeftThigh', runTimes, [
-      [-0.68, 0, 0],
-      [0.10, 0, 0],
-      [0.58, 0, 0],
-      [-0.20, 0, 0],
-      [-0.68, 0, 0],
+    makeSmoothLoopTrack('LeftThigh', runDur, runSteps, (p) => [
+      -0.05 - Math.cos(p) * 0.63,
+      0,
+      0,
     ]),
-    makeQuatTrack('LeftShin', runTimes, [
-      [0.24, 0, 0],
-      [0.14, 0, 0],
-      [0.48, 0, 0],
-      [0.78, 0, 0],
-      [0.24, 0, 0],
+    makeSmoothLoopTrack('LeftShin', runDur, runSteps, (p) => {
+      const lift = Math.max(0, -Math.sin(p));
+      return [0.22 + easeCosine(lift) * 0.62, 0, 0];
+    }),
+    makeSmoothLoopTrack('RightThigh', runDur, runSteps, (p) => [
+      -0.05 + Math.cos(p) * 0.63,
+      0,
+      0,
     ]),
-    makeQuatTrack('RightThigh', runTimes, [
-      [0.58, 0, 0],
-      [-0.20, 0, 0],
-      [-0.68, 0, 0],
-      [0.10, 0, 0],
-      [0.58, 0, 0],
+    makeSmoothLoopTrack('RightShin', runDur, runSteps, (p) => {
+      const lift = Math.max(0, Math.sin(p));
+      return [0.22 + easeCosine(lift) * 0.62, 0, 0];
+    }),
+    makeSmoothLoopTrack('LeftUpperArm', runDur, runSteps, (p) => [
+      -0.08 + Math.cos(p) * 0.54,
+      Math.cos(p) * 0.07,
+      -0.13 - Math.sin(p) * 0.04,
     ]),
-    makeQuatTrack('RightShin', runTimes, [
-      [0.48, 0, 0],
-      [0.78, 0, 0],
-      [0.24, 0, 0],
-      [0.14, 0, 0],
-      [0.48, 0, 0],
+    makeSmoothLoopTrack('LeftForearm', runDur, runSteps, (p) => [
+      -0.52 + Math.cos(p) * 0.16,
+      -0.12,
+      0,
     ]),
-    makeQuatTrack('LeftUpperArm', runTimes, [
-      [0.48, 0, -0.08],
-      [0.02, 0, -0.10],
-      [-0.54, 0, -0.08],
-      [0.02, 0, -0.10],
-      [0.48, 0, -0.08],
+    makeSmoothLoopTrack('RightUpperArm', runDur, runSteps, (p) => [
+      -0.08 - Math.cos(p) * 0.54,
+      -Math.cos(p) * 0.07,
+      0.13 + Math.sin(p) * 0.04,
     ]),
-    makeQuatTrack('LeftForearm', runTimes, [
-      [-0.36, -0.12, 0],
-      [-0.44, -0.12, 0],
-      [-0.58, -0.12, 0],
-      [-0.44, -0.12, 0],
-      [-0.36, -0.12, 0],
-    ]),
-    makeQuatTrack('RightUpperArm', runTimes, [
-      [-0.54, 0, 0.08],
-      [0.02, 0, 0.10],
-      [0.48, 0, 0.08],
-      [0.02, 0, 0.10],
-      [-0.54, 0, 0.08],
-    ]),
-    makeQuatTrack('RightForearm', runTimes, [
-      [-0.58, 0.12, 0],
-      [-0.44, 0.12, 0],
-      [-0.36, 0.12, 0],
-      [-0.44, 0.12, 0],
-      [-0.58, 0.12, 0],
+    makeSmoothLoopTrack('RightForearm', runDur, runSteps, (p) => [
+      -0.52 - Math.cos(p) * 0.16,
+      0.12,
+      0,
     ]),
   ]);
 
-  // 4. JUMP (0.8s mid-air tuck pose)
+  // 4. JUMP (0.8s buoyant mid-air pose)
   const jumpTimes = [0, 0.4, 0.8];
   const jumpClip = new THREE.AnimationClip('Jump', 0.8, [
     makeQuatTrack('Spine', jumpTimes, [
@@ -698,14 +674,14 @@ export function buildBoyAnimationClips(): THREE.AnimationClip[] {
       [0.38, 0, 0],
     ]),
     makeQuatTrack('LeftUpperArm', jumpTimes, [
-      [-0.50, 0, 0.14],
-      [-0.60, 0, 0.18],
-      [-0.50, 0, 0.14],
+      [-0.48, 0, -0.18],
+      [-0.58, 0, -0.22],
+      [-0.48, 0, -0.18],
     ]),
     makeQuatTrack('RightUpperArm', jumpTimes, [
-      [-0.50, 0, -0.14],
-      [-0.60, 0, -0.18],
-      [-0.50, 0, -0.14],
+      [-0.48, 0, 0.18],
+      [-0.58, 0, 0.22],
+      [-0.48, 0, 0.18],
     ]),
   ]);
 

@@ -5,6 +5,7 @@ import {
   canPlayerGrabRedCube,
   computePlacementPreview,
   computeStackMetrics,
+  findConeTargetOpponent,
   findDuckGrabCandidate,
   findPickupCandidate,
   hasCoverBetween,
@@ -391,4 +392,67 @@ test('thrown duck grenade hits opponent for 1 HP, or is blocked by placed red bl
   assert.equal(impact4?.targetPlayerId, 'p-target');
 });
 
+test('cone aiming detects opponent inside 30-deg cone, ignores outside cone, and respects stone cover', () => {
+  const playerOrigin = { x: 0, y: 0, z: 6 };
+  const cameraOrigin = { x: 0.9, y: 1.7, z: 10.5 };
+  const cameraForward = { x: 0, y: -0.08, z: -1 };
 
+  // Opponent roughly 16 deg off center (-X, -Z) -> inside 30 deg cone
+  const inside = findConeTargetOpponent(
+    playerOrigin,
+    cameraOrigin,
+    cameraForward,
+    [{ id: 'opp-1', x: -1.8, y: 0, z: 0 }],
+    [],
+  );
+  assert.equal(inside?.id, 'opp-1');
+
+  // Opponent far off to the side (~55 deg off camera forward) -> rejected
+  const outside = findConeTargetOpponent(
+    playerOrigin,
+    cameraOrigin,
+    cameraForward,
+    [{ id: 'opp-2', x: -12, y: 0, z: 3 }],
+    [],
+  );
+  assert.equal(outside, null);
+
+  // Opponent inside cone but hidden behind a stone block -> rejected
+  const blockingStone = makeStone('cover-stone', 0, 0, 3.0);
+  const behindStone = findConeTargetOpponent(
+    playerOrigin,
+    cameraOrigin,
+    cameraForward,
+    [{ id: 'opp-3', x: 0, y: 0, z: 0 }],
+    [blockingStone],
+  );
+  assert.equal(behindStone, null);
+});
+
+test('homing duck projectile curves mid-air toward locked opponent unless blocked', () => {
+  const proj: DuckProjectile = {
+    id: 'p-home',
+    ownerId: 'p-thrower',
+    x: 0,
+    y: 1.05,
+    z: 7,
+    vx: 4.5, // initially launched noticeably to the right (+X) while opponent is at x=0
+    vy: 2.8,
+    vz: -18,
+    age: 0,
+    targetId: 'p-target',
+  };
+  let impact = null;
+  for (let i = 0; i < 60; i++) {
+    const res = stepDuckProjectile(proj, 0.02, [], [
+      { id: 'p-thrower', x: 0, y: 0, z: 8, yaw: 0, carriedStoneId: null },
+      { id: 'p-target', x: 0, y: 0, z: 0, yaw: Math.PI, carriedStoneId: null },
+    ]);
+    if (res.impact) {
+      impact = res.impact;
+      break;
+    }
+  }
+  assert.equal(impact?.hit, 'player');
+  assert.equal(impact?.targetPlayerId, 'p-target');
+});

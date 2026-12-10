@@ -13,7 +13,11 @@ import {
   type DuckAssetFactory,
 } from './duckModel';
 import { setupGestureControls, type GestureControlsHandle } from './gestureControls';
-import { MultiplayerClient } from './multiplayerClient';
+import {
+  normalizeFourCharCode,
+  PeerMultiplayerClient,
+  type PeerMessage,
+} from './peerMultiplayer';
 import { createOudMusicianNpc, type OudMusicianNpc } from './oudMusician';
 import {
   createContactShadowSystem,
@@ -25,9 +29,12 @@ import {
   canPlayerGrabRedCube,
   computePlacementPreview,
   computeStackMetrics,
+  type ConeTargetCandidate,
   deriveInteractHint,
+  DUCK_GRAVITY,
   DUCK_THROW_SPEED,
   DUCK_THROW_UP,
+  findConeTargetOpponent,
   findDuckGrabCandidate,
   findPickupCandidate,
   getEnvironmentFloorAt,
@@ -46,6 +53,7 @@ import type {
   DuckProjectile,
   GamePhase,
   HudSnapshot,
+  PeerConnectionStatus,
   PlayerState,
   RemotePlayerSnapshot,
   RoomMode,
@@ -64,8 +72,11 @@ import {
 
 const _camTarget = new THREE.Vector3();
 const _camHeadOrigin = new THREE.Vector3();
+const _camShoulderDesired = new THREE.Vector3();
+const _camPivot = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
 const _camRayDir = new THREE.Vector3();
+const _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _playerVec = new THREE.Vector3();
 const _stoneWorldPos = new THREE.Vector3();
 const _lookTargetPos = new THREE.Vector3();
@@ -75,6 +86,13 @@ const _camRight = new THREE.Vector3();
 const _spatialOffset = new THREE.Vector3();
 const _projWorldPos = new THREE.Vector3();
 const _aimDir = new THREE.Vector3();
+const _aimTarget = new THREE.Vector3();
+const _camFwdVec = new THREE.Vector3();
+
+const MIN_CAM_PITCH = THREE.MathUtils.degToRad(-60);
+const MAX_CAM_PITCH = THREE.MathUtils.degToRad(75);
+const SHOULDER_RIGHT_OFFSET = 0.95;
+const SHOULDER_PIVOT_HEIGHT = 1.58;
 const COURTYARD_TREE_SPOTS = [
   { x: 8.0, z: 12.0 },
   { x: -9.2, z: 13.4 },
@@ -95,10 +113,24 @@ interface ProjectileVisual {
   spinRate: number;
 }
 
+interface ImpactBounceVisual {
+  mesh: THREE.Group;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  duration: number;
+  spinX: number;
+  spinZ: number;
+}
+
 interface RemotePlayerActor {
   snapshot: RemotePlayerSnapshot;
   rig: BoyCharacterRig;
   shadow: AttachedContactShadow;
+  targetRing: THREE.Mesh;
+  targetRingMat: THREE.MeshBasicMaterial;
+  highlightAmount: number;
   nameplate: THREE.Sprite;
   nameplateTex: THREE.CanvasTexture;
   nameplateMat: THREE.SpriteMaterial;
@@ -113,9 +145,11 @@ interface RemotePlayerActor {
   prevGrounded: boolean;
 }
 
+const GUEST_SPAWN = { x: -2.4, y: 0, z: -8.6, yaw: Math.PI };
+
 function sanitizeRoomInput(raw: string): string {
-  const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16);
-  return cleaned || 'ruins';
+  const cleaned = normalizeFourCharCode(raw);
+  return cleaned || 'ABCD';
 }
 
 function sanitizeDisplayName(raw: string, fallbackChar: CharacterKind): string {
@@ -220,6 +254,8 @@ export class RuinsGameEngine {
   private ducks: DuckEntity[] = [];
   private duckVisuals = new Map<string, DuckVisual>();
   private projectiles = new Map<string, ProjectileVisual>();
+  private impactBounces: ImpactBounceVisual[] = [];
+  private lockedTargetId: string | null = null;
   private offlineBot: BotAgentState | null = null;
   private winnerName: string | null = null;
   private offlineResetTimer = 0;
@@ -235,15 +271,22 @@ export class RuinsGameEngine {
 
   private characterKind: CharacterKind = 'boy';
   private playerName = 'Leo';
-  private roomCode = 'ruins';
+  private roomCode = '';
   private roomMode: RoomMode = 'ai';
-  private localPlayerId: string | null = null;
+  private localPlayerId: string = 'local';
   private mpConnected = false;
-  private mpClient: MultiplayerClient;
+  private peerClient: PeerMultiplayerClient;
+  private peerStatus: PeerConnectionStatus = 'idle';
+  private peerError: string | null = null;
+  private peerRole: 'host' | 'guest' | null = null;
+  private localScore = 0;
+  private opponentScore = 0;
   private remotePlayers = new Map<string, RemotePlayerActor>();
   private netSyncTimer = 0;
   private lastSentCarryId: string | null = null;
   private lastSentGrounded = true;
+  private lastSentLeftDucks = 0;
+  private lastSentRightDucks = 0;
 
   private keysHeld = new Set<string>();
   private jumpJustPressed = false;
@@ -257,15 +300,13 @@ export class RuinsGameEngine {
   private hasPointerSample = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
-  private mouseEdgeTurn = 0;
-  private lastMouseLookAt = -10;
-  private pendingThrowScreenPos: { x: number; y: number } | null = null;
+  private wasPointerLocked = false;
+  private lastPointerLockExitAt = 0;
 
   private cameraYaw = 0;
-  private cameraPitch = 0.18;
-  private cameraDistance = 8.4;
+  private cameraPitch = -0.18;
+  private cameraDistance = 5.2;
   private camFov = 56;
-  private camLookOffsetY = 1.75;
   private prevPlayerYaw = 0;
   private currentTurnRate = 0;
   private justLandedTimer = 0;
@@ -362,6 +403,7 @@ export class RuinsGameEngine {
     this.scene.add(rimLight);
 
     this.camera = new THREE.PerspectiveCamera(56, width / height, 0.15, 220);
+    this.camera.rotation.order = 'YXZ';
 
     // Procedural Textures, Environment, Player & Sitting Syrian Oud Musician
     this.textures = createProceduralTextures(Math.min(4, this.renderer.capabilities.getMaxAnisotropy()));
@@ -377,16 +419,14 @@ export class RuinsGameEngine {
       this.characterKind = 'girl';
       this.playerName = 'Maya';
     }
-    const urlRoom = params.get('room');
-    if (urlRoom) {
-      this.roomCode = sanitizeRoomInput(urlRoom);
+    const urlPeer = params.get('peer');
+    if (urlPeer) {
+      this.roomCode = sanitizeRoomInput(urlPeer);
+      this.roomMode = 'multiplayer';
     }
     const urlName = params.get('name');
     if (urlName) {
       this.playerName = sanitizeDisplayName(urlName, this.characterKind);
-    }
-    if (params.get('mode') === 'multiplayer') {
-      this.roomMode = 'multiplayer';
     }
 
     this.duckFactory = createRubberDuckFactory();
@@ -428,7 +468,7 @@ export class RuinsGameEngine {
 
     const oudLoader = new THREE.AudioLoader();
     oudLoader.load(
-      './assets/aistudio/oud_alian_bf896a34.mp3',
+      './assets/aistudio/Oud_Adventure_2026-12-10T151242_c359f66f.mp3',
       (buffer) => {
         if (this.disposed) return;
         this.oudAudio.setBuffer(buffer);
@@ -460,136 +500,76 @@ export class RuinsGameEngine {
     this.player = this.createInitialPlayer();
     this.prevPlayerYaw = this.player.yaw;
 
-    // Seed offline AI companion when playing in AI mode before/without server
-    this.ensureOfflineBotSynced();
+    // Seed AI opponent only when starting directly in AI mode (e.g., ?autostart=1)
+    if (this.roomMode === 'ai') {
+      this.ensureOfflineBotSynced();
+    }
 
-    this.mpClient = new MultiplayerClient(
-      {
-        roomCode: this.roomCode,
-        roomMode: this.roomMode,
-        name: this.playerName,
-        character: this.characterKind,
-        x: this.player.x,
-        y: this.player.y,
-        z: this.player.z,
-        yaw: this.player.yaw,
+    this.peerClient = new PeerMultiplayerClient({
+      onStatusChange: (status, roomCode, error, role) => {
+        this.peerStatus = status;
+        if (roomCode) this.roomCode = roomCode;
+        this.peerError = error;
+        this.peerRole = role;
+        this.mpConnected = status === 'connected';
+        this.pushHudSnapshot(true);
       },
-      {
-        onConnectionChange: (connected) => {
-          this.mpConnected = connected;
-          if (!connected) {
-            this.ensureOfflineBotSynced();
-          }
-          this.pushHudSnapshot(true);
-        },
-        onRoomInit: (msg) => {
-          this.localPlayerId = msg.playerId;
-          this.roomCode = msg.roomCode;
-          this.roomMode = msg.roomMode;
-          this.winnerName = msg.winnerName;
-          this.offlineBot = null;
-          this.clearRemotePlayers();
-          this.clearAllProjectiles();
-          for (const p of msg.players) {
-            this.upsertRemotePlayer(p);
-          }
-          this.applyServerStones(msg.stones);
-          this.applyServerDucks(msg.ducks);
-          for (const proj of msg.projectiles) {
-            this.spawnVisualProjectile(proj);
-          }
-          this.pushHudSnapshot(true);
-        },
-        onRoomModeChange: (roomMode) => {
-          this.roomMode = roomMode;
-          this.pushHudSnapshot(true);
-        },
-        onPlayerJoined: (player) => {
-          if (player.id === this.localPlayerId) return;
-          this.upsertRemotePlayer(player);
-          this.pushHudSnapshot(true);
-        },
-        onPlayerUpdated: (player) => {
-          if (player.id === this.localPlayerId) {
-            this.player.hp = player.hp;
-            this.player.leftHandDucks = player.leftHandDucks;
-            this.player.rightHandDucks = player.rightHandDucks;
-            this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
-            this.pushHudSnapshot(false);
-            return;
-          }
-          this.upsertRemotePlayer(player);
-        },
-        onPlayerLeft: (playerId) => {
-          this.removeRemotePlayer(playerId);
-          this.pushHudSnapshot(true);
-        },
-        onStoneUpdated: (stone) => {
-          this.applySingleServerStone(stone);
-          this.pushHudSnapshot(true);
-        },
-        onStonesReset: (stones) => {
-          this.applyServerStones(stones);
-          this.prevTallestStack = 1;
-          this.cairnNotified = false;
-          this.pushHudSnapshot(true);
-        },
-        onDucksSync: (ducks) => {
-          this.applyServerDucks(ducks);
-          this.pushHudSnapshot(false);
-        },
-        onProjectileSpawned: (msg) => {
-          this.spawnVisualProjectile(msg.projectile);
-          if (msg.throwerId === this.localPlayerId) {
-            this.boy.triggerThrowAnim(msg.hand);
-          } else {
-            const remote = this.remotePlayers.get(msg.throwerId);
-            remote?.rig.triggerThrowAnim(msg.hand);
-            this.audio.playDuckThrow();
-          }
-        },
-        onProjectileImpact: (msg) => {
-          this.handleVisualProjectileImpact(msg.id, msg.hit, msg.x, msg.y, msg.z, msg.targetPlayerId);
-          if (msg.targetPlayerId === this.localPlayerId && typeof msg.targetHp === 'number') {
-            this.player.hp = msg.targetHp;
-          } else if (msg.targetPlayerId && typeof msg.targetHp === 'number') {
-            const remote = this.remotePlayers.get(msg.targetPlayerId);
-            if (remote) {
-              remote.snapshot.hp = msg.targetHp;
-              this.refreshRemoteNameplate(remote);
-            }
-          }
-          this.pushHudSnapshot(true);
-        },
-        onRoundOver: (msg) => {
-          this.winnerName = msg.winnerName;
-          this.audio.playCairnCelebration();
-          this.pushHudSnapshot(true);
-        },
-        onRoundReset: (msg) => {
-          this.winnerName = null;
-          this.clearAllProjectiles();
-          this.player.hp = MAX_HP;
-          this.player.leftHandDucks = 0;
-          this.player.rightHandDucks = 0;
-          this.player.carriedStoneId = null;
-          this.boy.updateHeldDucks(0, 0);
-          this.applyServerStones(msg.stones);
-          this.applyServerDucks(msg.ducks);
-          for (const p of msg.players) {
-            if (p.id !== this.localPlayerId) {
-              this.upsertRemotePlayer(p);
-            }
-          }
-          this.pushHudSnapshot(true);
-        },
-        onActionRejected: (msg) => {
-          this.player.carriedStoneId = msg.carriedStoneId;
-          this.applyServerStones(msg.stones);
-          this.pushHudSnapshot(true);
-        },
+      onGuestConnected: (_guestPeerId, guestName, guestCharacter) => {
+        if (this.peerRole !== 'host') return;
+        this.roomMode = 'multiplayer';
+        this.localPlayerId = 'peer-host';
+        this.ensureOfflineBotSynced();
+        this.resetArenaState(true);
+
+        const guestSnap: RemotePlayerSnapshot = {
+          id: 'peer-guest',
+          name: sanitizeDisplayName(guestName, guestCharacter),
+          character: guestCharacter,
+          x: GUEST_SPAWN.x,
+          y: GUEST_SPAWN.y,
+          z: GUEST_SPAWN.z,
+          yaw: GUEST_SPAWN.yaw,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          grounded: true,
+          carriedStoneId: null,
+          squashY: 1,
+          squashXZ: 1,
+          hp: MAX_HP,
+          leftHandDucks: 0,
+          rightHandDucks: 0,
+        };
+        this.clearRemotePlayers();
+        this.upsertRemotePlayer(guestSnap);
+
+        const hostSnap = this.buildLocalNetworkSnapshot();
+        this.peerClient.send({
+          type: 'p2p:init',
+          roomCode: this.roomCode,
+          hostId: 'peer-host',
+          guestId: 'peer-guest',
+          guestSpawn: GUEST_SPAWN,
+          stones: this.stones.map((s) => ({ ...s })),
+          ducks: this.ducks.map((d) => ({ ...d })),
+          hostSnapshot: hostSnap,
+          hostScore: this.localScore,
+          guestScore: this.opponentScore,
+          winnerName: null,
+        });
+
+        this.enterPlayingMatch(PLAYER_SPAWN.yaw);
       },
-    );
+      onMessage: (msg) => {
+        this.handlePeerMessage(msg);
+      },
+      onDisconnect: () => {
+        this.mpConnected = false;
+        this.clearRemotePlayers();
+        this.clearAllProjectiles();
+        this.pushHudSnapshot(true);
+      },
+    });
 
     this.syncVisuals(0);
     this.snapCameraForPhase();
@@ -614,8 +594,12 @@ export class RuinsGameEngine {
       },
       onCameraLook: (dx, dy) => {
         this.unlockAudio();
-        this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0055);
-        this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.004, 0.14, 0.78);
+        this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0052);
+        this.cameraPitch = THREE.MathUtils.clamp(
+          this.cameraPitch - dy * 0.0038,
+          MIN_CAM_PITCH,
+          MAX_CAM_PITCH,
+        );
       },
       onJump: () => {
         this.unlockAudio();
@@ -683,33 +667,304 @@ export class RuinsGameEngine {
     };
   }
 
-  private snapCameraForPhase(): void {
-    if (this.phase === 'title') {
-      this.camFov = 56;
-      this.camera.fov = 56;
-      this.camera.updateProjectionMatrix();
-      this.camera.position.set(4.1, 2.75, 13.0);
-      this.camera.lookAt(-2.2, 3.6, -7.2);
-    } else {
-      this.cameraYaw = 0;
-      this.cameraPitch = 0.175;
-      this.cameraDistance = 8.4;
-      this.camFov = 56;
-      this.camLookOffsetY = 1.78;
-      this.camera.fov = this.camFov;
-      this.camera.updateProjectionMatrix();
-      const horizDist = Math.cos(this.cameraPitch) * this.cameraDistance;
-      const vertHeight = Math.sin(this.cameraPitch) * this.cameraDistance + 1.08;
-      this.camera.position.set(
-        this.player.x,
-        this.player.y + vertHeight,
-        this.player.z + horizDist,
-      );
-      this.camera.lookAt(this.player.x, this.player.y + this.camLookOffsetY, this.player.z);
+  private requestCanvasPointerLock(): void {
+    const dom = this.renderer.domElement;
+    if (document.pointerLockElement === dom) return;
+    if (typeof dom.requestPointerLock !== 'function') return;
+    try {
+      const maybePromise = dom.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+    } catch {
+      // Ignore pointer lock rejection in restricted/headless contexts
     }
   }
 
-  public startGame(): void {
+  private exitCanvasPointerLock(): void {
+    this.wasPointerLocked = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // Ignore if already unlocked
+      }
+    }
+  }
+
+  private handlePointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.renderer.domElement;
+    if (locked) {
+      this.wasPointerLocked = true;
+      this.hasPointerSample = false;
+      return;
+    }
+
+    if (this.wasPointerLocked) {
+      this.wasPointerLocked = false;
+      this.lastPointerLockExitAt = performance.now();
+      if (this.phase === 'playing') {
+        this.pauseGame();
+      }
+    }
+  };
+
+  private computeShoulderCameraGoal(pitch: number, yaw: number, dist: number): void {
+    _camHeadOrigin.set(this.player.x, this.player.y + SHOULDER_PIVOT_HEIGHT, this.player.z);
+    _camRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    _camShoulderDesired.copy(_camHeadOrigin).addScaledVector(_camRight, SHOULDER_RIGHT_OFFSET);
+
+    // Prevent shoulder pivot from clipping sideways into pillars/walls
+    _camPivot.copy(_camShoulderDesired);
+    _raycaster.set(_camHeadOrigin, _camRight);
+    _raycaster.near = 0.02;
+    _raycaster.far = SHOULDER_RIGHT_OFFSET;
+    const lateralHits = _raycaster.intersectObjects(this.envAssets.environmentCollidersForCamera, true);
+    if (lateralHits.length > 0 && lateralHits[0].distance < SHOULDER_RIGHT_OFFSET) {
+      const safeRight = Math.max(0.12, lateralHits[0].distance - 0.22);
+      _camPivot.copy(_camHeadOrigin).addScaledVector(_camRight, safeRight);
+    }
+
+    _camEuler.set(pitch, yaw, 0, 'YXZ');
+    _camRayDir.set(0, 0, -1).applyEuler(_camEuler); // camera look forward
+
+    // Position camera behind shoulder pivot along -forward
+    _camDesired.copy(_camPivot).addScaledVector(_camRayDir, -dist);
+
+    // Spring-arm wall pull-in raycast from shoulder pivot back toward camera
+    const backDirX = -_camRayDir.x;
+    const backDirY = -_camRayDir.y;
+    const backDirZ = -_camRayDir.z;
+    _camTarget.set(backDirX, backDirY, backDirZ);
+    _raycaster.set(_camPivot, _camTarget);
+    _raycaster.near = 0.05;
+    _raycaster.far = dist;
+    const backHits = _raycaster.intersectObjects(this.envAssets.environmentCollidersForCamera, true);
+    if (backHits.length > 0 && backHits[0].distance < dist) {
+      const pullDist = Math.max(0.75, backHits[0].distance - 0.26);
+      _camDesired.copy(_camPivot).addScaledVector(_camTarget, pullDist);
+    }
+
+    // Clamp camera above courtyard floor / water so looking up (+pitch) never clips beneath the ground
+    const envFloor = getEnvironmentFloorAt(
+      _camDesired.x,
+      _camDesired.z,
+      _camDesired.y + 1.2,
+      WORLD_COLLIDERS,
+      POND_ZONES,
+    );
+    const minCamY = envFloor.y + 0.32;
+    if (_camDesired.y < minCamY) {
+      if (_camPivot.y > _camDesired.y + 0.01) {
+        const t = THREE.MathUtils.clamp(
+          (_camPivot.y - minCamY) / (_camPivot.y - _camDesired.y),
+          0.18,
+          1,
+        );
+        _camDesired.lerpVectors(_camPivot, _camDesired, t);
+      }
+      _camDesired.y = Math.max(minCamY, _camDesired.y);
+    }
+  }
+
+  private buildLocalNetworkSnapshot(): RemotePlayerSnapshot {
+    return {
+      id: this.localPlayerId,
+      name: this.playerName,
+      character: this.characterKind,
+      x: this.player.x,
+      y: this.player.y,
+      z: this.player.z,
+      yaw: this.player.yaw,
+      vx: this.player.vx,
+      vy: this.player.vy,
+      vz: this.player.vz,
+      grounded: this.player.grounded,
+      carriedStoneId: this.player.carriedStoneId,
+      squashY: this.player.squashY,
+      squashXZ: this.player.squashXZ,
+      hp: this.player.hp,
+      leftHandDucks: this.player.leftHandDucks,
+      rightHandDucks: this.player.rightHandDucks,
+    };
+  }
+
+  private handlePeerMessage(msg: PeerMessage): void {
+    switch (msg.type) {
+      case 'p2p:init': {
+        this.roomMode = 'multiplayer';
+        this.roomCode = msg.roomCode;
+        this.localPlayerId = msg.guestId;
+        this.winnerName = msg.winnerName;
+        this.localScore = msg.guestScore;
+        this.opponentScore = msg.hostScore;
+        this.offlineBot = null;
+        this.clearRemotePlayers();
+        this.clearAllProjectiles();
+
+        this.player = this.createInitialPlayer();
+        this.player.x = msg.guestSpawn.x;
+        this.player.y = msg.guestSpawn.y;
+        this.player.z = msg.guestSpawn.z;
+        this.player.yaw = msg.guestSpawn.yaw;
+        this.boy.updateHeldDucks(0, 0);
+
+        this.applyServerStones(msg.stones);
+        this.applyServerDucks(msg.ducks);
+        this.upsertRemotePlayer(msg.hostSnapshot);
+        this.enterPlayingMatch(msg.guestSpawn.yaw);
+        break;
+      }
+      case 'p2p:player_state': {
+        if (msg.player.id === this.localPlayerId) return;
+        const prev = this.remotePlayers.get(msg.player.id);
+        // Guest preserves Host's authoritative HP for opponent; Host preserves its own authoritative HP tracking for Guest
+        const nextSnap: RemotePlayerSnapshot =
+          this.peerRole === 'host' && prev
+            ? { ...msg.player, hp: prev.snapshot.hp }
+            : msg.player;
+        this.upsertRemotePlayer(nextSnap);
+        this.pushHudSnapshot(false);
+        break;
+      }
+      case 'p2p:duck_grab': {
+        if (this.peerRole !== 'host') return;
+        const duck = this.ducks.find((d) => d.id === msg.duckId);
+        if (duck && duck.active) {
+          duck.active = false;
+          duck.respawnTimer = 7.5;
+          this.applyServerDucks(this.ducks);
+          this.peerClient.send({ type: 'p2p:ducks_sync', ducks: this.ducks });
+          this.pushHudSnapshot(false);
+        }
+        break;
+      }
+      case 'p2p:ducks_sync': {
+        this.applyServerDucks(msg.ducks);
+        this.pushHudSnapshot(false);
+        break;
+      }
+      case 'p2p:duck_throw': {
+        if (this.peerRole !== 'host') return;
+        this.spawnVisualProjectile(msg.projectile);
+        const remote = this.remotePlayers.get(msg.projectile.ownerId);
+        remote?.rig.triggerThrowAnim(msg.hand);
+        this.audio.playDuckThrow();
+        break;
+      }
+      case 'p2p:projectile_spawned': {
+        this.spawnVisualProjectile(msg.projectile);
+        if (msg.throwerId !== this.localPlayerId) {
+          const remote = this.remotePlayers.get(msg.throwerId);
+          remote?.rig.triggerThrowAnim(msg.hand);
+          this.audio.playDuckThrow();
+        }
+        break;
+      }
+      case 'p2p:projectile_impact': {
+        this.handleVisualProjectileImpact(msg.id, msg.hit, msg.x, msg.y, msg.z, msg.targetPlayerId);
+        if (this.peerRole === 'guest') {
+          this.player.hp = msg.guestHp;
+          this.localScore = msg.guestScore;
+          this.opponentScore = msg.hostScore;
+          const hostActor = this.remotePlayers.get('peer-host');
+          if (hostActor) {
+            hostActor.snapshot.hp = msg.hostHp;
+            this.refreshRemoteNameplate(hostActor);
+          }
+          if (msg.winnerName && !this.winnerName) {
+            this.winnerName = msg.winnerName;
+            if (msg.winnerName === this.playerName) {
+              this.audio.playCairnCelebration();
+            }
+          }
+        }
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'p2p:stone_pickup':
+      case 'p2p:stone_place':
+      case 'p2p:stone_updated': {
+        const stone = msg.type === 'p2p:stone_pickup'
+          ? this.stones.find((s) => s.id === msg.stoneId)
+          : msg.stone;
+        if (stone) {
+          if (msg.type === 'p2p:stone_pickup') {
+            stone.carriedBy = msg.playerId;
+            stone.discovered = true;
+            this.applySingleServerStone(stone);
+          } else {
+            this.applySingleServerStone(stone);
+          }
+          this.pushHudSnapshot(true);
+        }
+        break;
+      }
+      case 'p2p:stones_reset': {
+        this.applyServerStones(msg.stones);
+        this.prevTallestStack = 1;
+        this.cairnNotified = false;
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'p2p:round_reset': {
+        this.winnerName = null;
+        this.offlineResetTimer = 0;
+        this.clearAllProjectiles();
+        this.player = {
+          ...this.createInitialPlayer(),
+          x: GUEST_SPAWN.x,
+          y: GUEST_SPAWN.y,
+          z: GUEST_SPAWN.z,
+          yaw: GUEST_SPAWN.yaw,
+        };
+        this.localScore = msg.guestScore;
+        this.opponentScore = msg.hostScore;
+        this.boy.updateHeldDucks(0, 0);
+        this.applyServerStones(msg.stones);
+        this.applyServerDucks(msg.ducks);
+        for (const remote of this.remotePlayers.values()) {
+          remote.snapshot.hp = MAX_HP;
+          remote.snapshot.leftHandDucks = 0;
+          remote.snapshot.rightHandDucks = 0;
+          remote.snapshot.carriedStoneId = null;
+          this.refreshRemoteNameplate(remote);
+        }
+        this.pushHudSnapshot(true);
+        break;
+      }
+    }
+  }
+
+  private resetArenaState(clearScores: boolean): void {
+    this.winnerName = null;
+    this.offlineResetTimer = 0;
+    this.clearAllProjectiles();
+    for (const s of this.stones) {
+      const vis = this.envAssets.stoneVisuals.get(s.id);
+      if (vis && vis.group.parent !== this.scene) {
+        this.scene.add(vis.group);
+      }
+      s.x = s.initialX;
+      s.y = s.initialY;
+      s.z = s.initialZ;
+      s.carriedBy = null;
+      s.discovered = false;
+    }
+    this.ducks = createInitialDucks();
+    this.applyServerDucks(this.ducks);
+    this.player = this.createInitialPlayer();
+    this.boy.updateHeldDucks(0, 0);
+    this.prevTallestStack = 1;
+    this.cairnNotified = false;
+    if (clearScores) {
+      this.localScore = 0;
+      this.opponentScore = 0;
+    }
+    this.sunLight.shadow.needsUpdate = true;
+  }
+
+  private enterPlayingMatch(initialCamYaw: number): void {
     this.unlockAudio();
     this.audio.setPaused(false);
     this.keysHeld.clear();
@@ -719,25 +974,102 @@ export class RuinsGameEngine {
     this.jumpJustPressed = false;
     this.touchJumpHoldTimer = 0;
     this.interactJustPressed = false;
+    this.throwJustPressed = false;
     this.hasPointerSample = false;
-    this.mouseEdgeTurn = 0;
-    this.pendingThrowScreenPos = null;
     this.timer.reset();
 
+    this.phase = 'playing';
+    this.cameraYaw = initialCamYaw;
+    this.cameraPitch = -0.18;
+    this.cameraDistance = 5.2;
+    this.camFov = 56;
+    this.camera.fov = this.camFov;
+    this.camera.updateProjectionMatrix();
+    this.computeShoulderCameraGoal(this.cameraPitch, this.cameraYaw, this.cameraDistance);
+    this.camera.position.copy(_camDesired);
+    this.camera.quaternion.setFromEuler(_camEuler);
+
+    this.syncListenerMasterVolume();
+    this.requestCanvasPointerLock();
+    this.onStateChange('playing');
+    this.pushHudSnapshot(true);
+  }
+
+  private snapCameraForPhase(): void {
+    this.camera.rotation.order = 'YXZ';
     if (this.phase === 'title') {
-      this.phase = 'playing';
-      this.cameraYaw = 0;
-      this.syncListenerMasterVolume();
-      this.onStateChange('playing');
-      this.pushHudSnapshot(true);
-    } else if (this.phase === 'paused') {
-      this.resumeGame();
+      this.camFov = 56;
+      this.camera.fov = 56;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(4.1, 2.75, 13.0);
+      this.camera.lookAt(-2.2, 3.6, -7.2);
+    } else {
+      this.cameraYaw = this.player.yaw;
+      this.cameraPitch = -0.18;
+      this.cameraDistance = 5.2;
+      this.camFov = 56;
+      this.camera.fov = this.camFov;
+      this.camera.updateProjectionMatrix();
+      this.computeShoulderCameraGoal(this.cameraPitch, this.cameraYaw, this.cameraDistance);
+      this.camera.position.copy(_camDesired);
+      this.camera.quaternion.setFromEuler(_camEuler);
     }
+  }
+
+  public playVsAi(): void {
+    this.peerClient.disconnect();
+    this.roomMode = 'ai';
+    this.localPlayerId = 'local';
+    this.roomCode = '';
+    this.mpConnected = false;
+    this.clearRemotePlayers();
+    this.resetArenaState(true);
+    this.offlineBot = null;
+    this.ensureOfflineBotSynced();
+    this.enterPlayingMatch(PLAYER_SPAWN.yaw);
+  }
+
+  public createPeerRoom(): string {
+    this.roomMode = 'multiplayer';
+    this.localPlayerId = 'peer-host';
+    this.offlineBot = null;
+    this.clearRemotePlayers();
+    this.resetArenaState(true);
+    const code = this.peerClient.createRoom();
+    this.roomCode = code;
+    this.pushHudSnapshot(true);
+    return code;
+  }
+
+  public joinPeerRoom(code: string): void {
+    this.roomMode = 'multiplayer';
+    this.localPlayerId = 'peer-guest';
+    this.offlineBot = null;
+    this.clearRemotePlayers();
+    this.peerClient.joinRoom(code, this.playerName, this.characterKind);
+    this.pushHudSnapshot(true);
+  }
+
+  public cancelPeerRoom(): void {
+    this.peerClient.disconnect();
+    this.roomCode = '';
+    this.mpConnected = false;
+    this.clearRemotePlayers();
+    this.pushHudSnapshot(true);
+  }
+
+  public startGame(): void {
+    if (this.phase === 'paused') {
+      this.resumeGame();
+      return;
+    }
+    this.playVsAi();
   }
 
   public pauseGame(): void {
     if (this.phase !== 'playing') return;
     this.phase = 'paused';
+    this.exitCanvasPointerLock();
     this.keysHeld.clear();
     this.touchMoveX = 0;
     this.touchMoveY = 0;
@@ -758,12 +1090,11 @@ export class RuinsGameEngine {
     this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.hasPointerSample = false;
-    this.mouseEdgeTurn = 0;
-    this.pendingThrowScreenPos = null;
     this.timer.reset();
     this.unlockAudio();
     this.audio.setPaused(false);
     this.syncListenerMasterVolume();
+    this.requestCanvasPointerLock();
     this.onStateChange('playing');
     this.pushHudSnapshot(true);
   }
@@ -778,51 +1109,51 @@ export class RuinsGameEngine {
     this.jumpJustPressed = false;
     this.touchJumpHoldTimer = 0;
     this.interactJustPressed = false;
+    this.throwJustPressed = false;
     this.hasPointerSample = false;
-    this.mouseEdgeTurn = 0;
-    this.pendingThrowScreenPos = null;
     this.timer.reset();
 
-    if (this.mpConnected) {
-      this.mpClient.sendResetRound();
-    } else {
-      // Reset stones, pond ducks, HP, and offline bot locally
-      this.winnerName = null;
-      this.offlineResetTimer = 0;
-      this.clearAllProjectiles();
-      for (const s of this.stones) {
-        const vis = this.envAssets.stoneVisuals.get(s.id);
-        if (vis && vis.group.parent !== this.scene) {
-          this.scene.add(vis.group);
-        }
-        s.x = s.initialX;
-        s.y = s.initialY;
-        s.z = s.initialZ;
-        s.carriedBy = null;
-        s.discovered = false;
+    if (this.roomMode === 'multiplayer' && this.mpConnected && this.peerRole === 'host') {
+      this.resetArenaState(false);
+      for (const remote of this.remotePlayers.values()) {
+        remote.snapshot.hp = MAX_HP;
+        remote.snapshot.leftHandDucks = 0;
+        remote.snapshot.rightHandDucks = 0;
+        remote.snapshot.carriedStoneId = null;
+        this.refreshRemoteNameplate(remote);
       }
-      this.ducks = createInitialDucks();
-      this.applyServerDucks(this.ducks);
+      this.peerClient.send({
+        type: 'p2p:round_reset',
+        stones: this.stones.map((s) => ({ ...s })),
+        ducks: this.ducks.map((d) => ({ ...d })),
+        hostScore: this.localScore,
+        guestScore: this.opponentScore,
+      });
+      this.enterPlayingMatch(PLAYER_SPAWN.yaw);
+    } else if (this.roomMode === 'multiplayer' && this.mpConnected && this.peerRole === 'guest') {
+      // Guest keeps synchronized round; only unpause cleanly
+      this.phase = 'playing';
+      this.syncListenerMasterVolume();
+      this.requestCanvasPointerLock();
+      this.onStateChange('playing');
+      this.pushHudSnapshot(true);
+    } else {
+      this.resetArenaState(false);
       this.offlineBot = null;
       this.ensureOfflineBotSynced();
-      this.sunLight.shadow.needsUpdate = true;
+      this.enterPlayingMatch(PLAYER_SPAWN.yaw);
     }
-
-    this.player = this.createInitialPlayer();
-    this.boy.updateHeldDucks(0, 0);
-    this.cameraYaw = 0;
-    this.justLandedTimer = 0;
-    this.prevTallestStack = 1;
-    this.cairnNotified = false;
-    this.phase = 'playing';
-    this.syncListenerMasterVolume();
-    this.snapCameraForPhase();
-    this.onStateChange('playing');
-    this.pushHudSnapshot(true);
   }
 
   public returnToTitle(): void {
-    this.restartGame();
+    this.exitCanvasPointerLock();
+    this.peerClient.disconnect();
+    this.mpConnected = false;
+    this.clearRemotePlayers();
+    this.offlineBot = null;
+    this.roomMode = 'ai';
+    this.roomCode = '';
+    this.resetArenaState(true);
     this.phase = 'title';
     this.audio.setPaused(true);
     this.syncListenerMasterVolume();
@@ -890,57 +1221,27 @@ export class RuinsGameEngine {
         carriedVis.group.rotation.set(0, 0, 0);
         carriedVis.group.scale.setScalar(0.62);
       }
-      if (!this.mpConnected) {
+      if (this.roomMode === 'ai' && this.offlineBot) {
         this.ensureOfflineBotSynced();
       }
     }
 
-    this.mpClient.sendCharacterChange(this.characterKind, this.playerName);
+    if (this.mpConnected) {
+      this.peerClient.send({
+        type: 'p2p:player_state',
+        player: this.buildLocalNetworkSnapshot(),
+      });
+    }
     this.pushHudSnapshot(true);
   }
 
   public setRoomMode(mode: RoomMode): void {
     this.roomMode = mode;
-    if (this.mpConnected) {
-      this.mpClient.sendRoomMode(mode);
-    } else {
+    if (mode === 'ai') {
+      this.peerClient.disconnect();
+      this.mpConnected = false;
       this.ensureOfflineBotSynced();
-    }
-    this.pushHudSnapshot(true);
-  }
-
-  public setRoom(roomCode: string, playerName?: string, roomMode?: RoomMode): void {
-    const nextRoom = sanitizeRoomInput(roomCode);
-    const nextName =
-      playerName !== undefined
-        ? sanitizeDisplayName(playerName, this.characterKind)
-        : this.playerName;
-    if (roomMode) {
-      this.roomMode = roomMode;
-    }
-    this.roomCode = nextRoom;
-    this.playerName = nextName;
-
-    if (this.player.carriedStoneId) {
-      const vis = this.envAssets.stoneVisuals.get(this.player.carriedStoneId);
-      if (vis) {
-        this.scene.add(vis.group);
-        vis.group.scale.setScalar(1);
-      }
-      this.player.carriedStoneId = null;
-    }
-
-    this.mpClient.joinRoom({
-      roomCode: this.roomCode,
-      roomMode: this.roomMode,
-      name: this.playerName,
-      character: this.characterKind,
-      x: this.player.x,
-      y: this.player.y,
-      z: this.player.z,
-      yaw: this.player.yaw,
-    });
-    if (!this.mpConnected) {
+    } else {
       this.ensureOfflineBotSynced();
     }
     this.pushHudSnapshot(true);
@@ -972,15 +1273,14 @@ export class RuinsGameEngine {
     }
 
     if (this.phase === 'title') {
-      if (code === 'Enter' || code === 'Space') {
-        e.preventDefault();
-        this.startGame();
-      }
       return;
     }
 
     if (code === 'Escape' || code === 'KeyP') {
       e.preventDefault();
+      if (code === 'Escape' && performance.now() - this.lastPointerLockExitAt < 300) {
+        return;
+      }
       if (this.phase === 'playing') this.pauseGame();
       else if (this.phase === 'paused') this.resumeGame();
       return;
@@ -1018,29 +1318,34 @@ export class RuinsGameEngine {
     this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.hasPointerSample = false;
-    this.mouseEdgeTurn = 0;
-    this.pendingThrowScreenPos = null;
     this.timer.reset();
   };
 
   private handlePointerLeave = (): void => {
     this.hasPointerSample = false;
-    this.mouseEdgeTurn = 0;
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (e.pointerType === 'touch' || this.phase !== 'playing') return;
     this.unlockAudio();
+    this.requestCanvasPointerLock();
+
     if (e.button === 0) {
       if (
         this.player.leftHandDucks + this.player.rightHandDucks > 0 &&
         this.player.carriedStoneId === null
       ) {
-        this.pendingThrowScreenPos = { x: e.clientX, y: e.clientY };
         this.throwJustPressed = true;
-      } else {
+      } else if (document.pointerLockElement !== this.renderer.domElement) {
         this.handleTapWorld(e.clientX, e.clientY);
       }
+    } else if (e.button === 2) {
+      e.preventDefault();
+      this.interactJustPressed = true;
     }
   };
 
@@ -1065,31 +1370,15 @@ export class RuinsGameEngine {
       this.lastPointerY = e.clientY;
     }
 
-    dx = THREE.MathUtils.clamp(dx, -42, 42);
-    dy = THREE.MathUtils.clamp(dy, -42, 42);
+    dx = THREE.MathUtils.clamp(dx, -64, 64);
+    dy = THREE.MathUtils.clamp(dy, -64, 64);
 
-    if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) {
-      this.lastMouseLookAt = this.elapsed;
-    }
-
-    this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0038);
-    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.0026, 0.14, 0.72);
-
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const nx = (e.clientX - rect.left) / rect.width;
-      const ny = (e.clientY - rect.top) / rect.height;
-      const inVerticalPlayBand = ny > 0.14 && ny < 0.88;
-      if (!inVerticalPlayBand) {
-        this.mouseEdgeTurn = 0;
-      } else if (nx < 0.14) {
-        this.mouseEdgeTurn = (0.14 - Math.max(0, nx)) / 0.14;
-      } else if (nx > 0.86) {
-        this.mouseEdgeTurn = -((Math.min(1, nx) - 0.86) / 0.14);
-      } else {
-        this.mouseEdgeTurn = 0;
-      }
-    }
+    this.cameraYaw = normalizeAngle(this.cameraYaw - dx * 0.0028);
+    this.cameraPitch = THREE.MathUtils.clamp(
+      this.cameraPitch - dy * 0.0024,
+      MIN_CAM_PITCH,
+      MAX_CAM_PITCH,
+    );
   };
 
   private handleContextLost = (e: Event): void => {
@@ -1101,8 +1390,6 @@ export class RuinsGameEngine {
     this.touchJumpHoldTimer = 0;
     this.gestureControls?.reset();
     this.hasPointerSample = false;
-    this.mouseEdgeTurn = 0;
-    this.pendingThrowScreenPos = null;
   };
 
   private handleContextRestored = (): void => {
@@ -1117,8 +1404,10 @@ export class RuinsGameEngine {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('visibilitychange', this.handleWindowBlur);
+    document.addEventListener('pointerlockchange', this.handlePointerLockChange);
 
     const dom = this.renderer.domElement;
+    dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointerleave', this.handlePointerLeave);
     window.addEventListener('pointermove', this.handlePointerMove);
@@ -1191,6 +1480,7 @@ export class RuinsGameEngine {
         this.stepGameplay(dt);
       }
 
+      this.stepImpactBounces(dt);
       this.updateGameplayCamera(dt);
       this.syncVisuals(dt);
       this.oudMusician.update(dt, this.elapsed);
@@ -1277,23 +1567,7 @@ export class RuinsGameEngine {
       rawForward /= rawMag;
     }
 
-    // Continuous effortless camera flow without holding any mouse button:
-    // 1) Smooth edge-turn when cursor glides near left/right edges
-    if (this.mouseEdgeTurn !== 0) {
-      this.cameraYaw = normalizeAngle(this.cameraYaw + this.mouseEdgeTurn * 1.45 * dt);
-    }
-
-    // 2) Auto-follow behind character movement when mouse isn't actively turning
-    const mouseIdle = this.elapsed - this.lastMouseLookAt > 0.45;
-    if (mouseIdle && this.mouseEdgeTurn === 0 && rawMag > 0.08 && rawForward >= -0.15) {
-      const followDiff = normalizeAngle(this.player.yaw - this.cameraYaw);
-      const followSpeed = rawRight !== 0 ? 1.85 : 1.25;
-      this.cameraYaw = normalizeAngle(
-        this.cameraYaw + followDiff * (1 - Math.exp(-followSpeed * dt)),
-      );
-    }
-
-    // Transform input relative to camera yaw
+    // Transform WASD / Arrow / Touch input strictly relative to camera horizontal facing
     const sinY = Math.sin(this.cameraYaw);
     const cosY = Math.cos(this.cameraYaw);
     const worldMoveX = rawRight * cosY - rawForward * sinY;
@@ -1359,31 +1633,29 @@ export class RuinsGameEngine {
     // Step active flying duck projectiles + yellow glowing trail ribbons
     this.stepVisualProjectiles(dt);
 
-    // Offline fallback simulation when running without WebSocket server
-    if (!this.mpConnected) {
+    // Offline AI bot simulation when in AI mode, OR Host duck respawns/round timer in PeerJS P2P
+    if (this.roomMode === 'ai') {
       this.stepOfflineSimulation(dt);
+    } else if (this.mpConnected && this.peerRole === 'host') {
+      this.stepPeerHostTimers(dt);
     }
 
-    // Throttled multiplayer state broadcast (~20Hz + immediate on jump/land/carry state edge)
+    // Throttled PeerJS P2P state broadcast (~25Hz + immediate on carry/grounded/held-duck edge)
     this.netSyncTimer += dt;
     const edgeChanged =
       this.player.carriedStoneId !== this.lastSentCarryId ||
-      this.player.grounded !== this.lastSentGrounded;
-    if (this.mpConnected && (edgeChanged || this.netSyncTimer >= 0.05)) {
+      this.player.grounded !== this.lastSentGrounded ||
+      this.player.leftHandDucks !== this.lastSentLeftDucks ||
+      this.player.rightHandDucks !== this.lastSentRightDucks;
+    if (this.mpConnected && (edgeChanged || this.netSyncTimer >= 0.04)) {
       this.netSyncTimer = 0;
       this.lastSentCarryId = this.player.carriedStoneId;
       this.lastSentGrounded = this.player.grounded;
-      this.mpClient.sendPlayerUpdate({
-        x: this.player.x,
-        y: this.player.y,
-        z: this.player.z,
-        yaw: this.player.yaw,
-        vx: this.player.vx,
-        vy: this.player.vy,
-        vz: this.player.vz,
-        grounded: this.player.grounded,
-        squashY: this.player.squashY,
-        squashXZ: this.player.squashXZ,
+      this.lastSentLeftDucks = this.player.leftHandDucks;
+      this.lastSentRightDucks = this.player.rightHandDucks;
+      this.peerClient.send({
+        type: 'p2p:player_state',
+        player: this.buildLocalNetworkSnapshot(),
       });
     }
   }
@@ -1488,7 +1760,12 @@ export class RuinsGameEngine {
         this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
         this.applyServerDucks(this.ducks);
         if (this.mpConnected) {
-          this.mpClient.sendGrabDuck(duckCandidate.id, this.player.x, this.player.y, this.player.z);
+          if (this.peerRole === 'host') {
+            this.peerClient.send({ type: 'p2p:ducks_sync', ducks: this.ducks });
+          } else {
+            this.peerClient.send({ type: 'p2p:duck_grab', duckId: duckCandidate.id });
+          }
+          this.peerClient.send({ type: 'p2p:player_state', player: this.buildLocalNetworkSnapshot() });
         }
         this.audio.playDuckSqueak();
         this.envAssets.spawnBurst(duckCandidate.x, duckCandidate.y + 0.25, duckCandidate.z, 0xffe46b, 6, 2.0);
@@ -1506,7 +1783,7 @@ export class RuinsGameEngine {
       }
 
       this.player.carriedStoneId = candidate.id;
-      candidate.carriedBy = this.localPlayerId ?? 'local';
+      candidate.carriedBy = this.localPlayerId;
       candidate.discovered = true;
       const vis = this.envAssets.stoneVisuals.get(candidate.id);
       if (vis) {
@@ -1518,7 +1795,11 @@ export class RuinsGameEngine {
       }
 
       if (this.mpConnected) {
-        this.mpClient.sendPickupStone(candidate.id, this.player.x, this.player.y, this.player.z);
+        this.peerClient.send({
+          type: 'p2p:stone_pickup',
+          stoneId: candidate.id,
+          playerId: this.localPlayerId,
+        });
       }
 
       this.audio.playPickupStone();
@@ -1555,7 +1836,10 @@ export class RuinsGameEngine {
     this.sunLight.shadow.needsUpdate = true;
 
     if (this.mpConnected) {
-      this.mpClient.sendPlaceStone(carried.id, this.player.x, this.player.y, this.player.z, this.player.yaw);
+      this.peerClient.send({
+        type: 'p2p:stone_place',
+        stone: { ...carried },
+      });
     }
 
     this.audio.playPlaceStone(preview.stackLevel);
@@ -1579,11 +1863,53 @@ export class RuinsGameEngine {
     this.pushHudSnapshot(true);
   }
 
+  private updateLockedTarget(): void {
+    const hasDuck =
+      this.phase === 'playing' &&
+      !this.winnerName &&
+      this.player.carriedStoneId === null &&
+      this.player.leftHandDucks + this.player.rightHandDucks > 0;
+
+    if (!hasDuck || this.remotePlayers.size === 0) {
+      this.lockedTargetId = null;
+      return;
+    }
+
+    this.camera.updateMatrixWorld();
+    this.camera.getWorldDirection(_camFwdVec);
+
+    const candidates: ConeTargetCandidate[] = [];
+    for (const remote of this.remotePlayers.values()) {
+      if ((remote.snapshot.hp ?? MAX_HP) <= 0) continue;
+      candidates.push({
+        id: remote.snapshot.id,
+        x: remote.x,
+        y: remote.y,
+        z: remote.z,
+      });
+    }
+
+    const match = findConeTargetOpponent(
+      { x: this.player.x, y: this.player.y, z: this.player.z },
+      { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+      { x: _camFwdVec.x, y: _camFwdVec.y, z: _camFwdVec.z },
+      candidates,
+      this.stones,
+      WORLD_COLLIDERS,
+    );
+    this.lockedTargetId = match ? match.id : null;
+  }
+
   private handleThrowDuck(): void {
     if (this.winnerName) return;
     if (this.player.carriedStoneId !== null) return;
     const total = this.player.leftHandDucks + this.player.rightHandDucks;
     if (total <= 0) return;
+
+    // Refresh forward-cone target lock right as the player releases the throw
+    this.updateLockedTarget();
+    const lockedTarget = this.lockedTargetId ? this.remotePlayers.get(this.lockedTargetId) : undefined;
+    const targetId = lockedTarget ? lockedTarget.snapshot.id : null;
 
     let hand: 'left' | 'right' = 'left';
     if (this.player.leftHandDucks >= this.player.rightHandDucks && this.player.leftHandDucks > 0) {
@@ -1599,121 +1925,132 @@ export class RuinsGameEngine {
     this.boy.updateHeldDucks(this.player.leftHandDucks, this.player.rightHandDucks);
     this.boy.triggerThrowAnim(hand);
 
-    // Aim toward clicked cursor ray (or camera center when triggered from HUD/touch)
-    const throwPos = this.pendingThrowScreenPos;
-    this.pendingThrowScreenPos = null;
-    if (throwPos) {
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        _tapNdc.set(
-          ((throwPos.x - rect.left) / rect.width) * 2 - 1,
-          -((throwPos.y - rect.top) / rect.height) * 2 + 1,
+    this.camera.updateMatrixWorld();
+    this.camera.getWorldDirection(_camFwdVec);
+
+    if (lockedTarget) {
+      const dx = lockedTarget.x - this.player.x;
+      const dy = lockedTarget.y + 0.88 - (this.player.y + 1.05);
+      const dz = lockedTarget.z - this.player.z;
+      const horizDist = Math.hypot(dx, dz);
+
+      if (horizDist > 0.5) {
+        const effHorizDist = Math.max(0.3, horizDist - 0.45);
+        let flightTime = THREE.MathUtils.clamp(effHorizDist / DUCK_THROW_SPEED, 0.06, 1.85);
+        let neededVy = dy / flightTime + 0.5 * DUCK_GRAVITY * flightTime + 0.35;
+        let dirY = THREE.MathUtils.clamp(
+          (neededVy - DUCK_THROW_UP * 0.35) / DUCK_THROW_SPEED,
+          -0.38,
+          0.82,
         );
-        _raycaster.setFromCamera(_tapNdc, this.camera);
-        _aimDir.copy(_raycaster.ray.direction);
+        const cosPitch = Math.sqrt(Math.max(0.04, 1 - dirY * dirY));
+
+        flightTime = THREE.MathUtils.clamp(
+          effHorizDist / (DUCK_THROW_SPEED * cosPitch),
+          0.06,
+          1.85,
+        );
+        neededVy = dy / flightTime + 0.5 * DUCK_GRAVITY * flightTime + 0.35;
+        dirY = THREE.MathUtils.clamp(
+          (neededVy - DUCK_THROW_UP * 0.35) / DUCK_THROW_SPEED,
+          -0.38,
+          0.82,
+        );
+        const finalCos = Math.sqrt(Math.max(0.04, 1 - dirY * dirY));
+
+        _aimDir
+          .set((dx / horizDist) * finalCos, dirY, (dz / horizDist) * finalCos)
+          .normalize();
       } else {
-        this.camera.getWorldDirection(_aimDir);
+        _aimDir.set(dx, dy + 0.35, dz);
+        if (_aimDir.lengthSq() < 0.0001) {
+          _aimDir.copy(_camFwdVec);
+        } else {
+          _aimDir.normalize();
+        }
       }
     } else {
-      this.camera.getWorldDirection(_aimDir);
+      // Free throw in camera facing direction with a natural upward arc
+      const flatLen = Math.hypot(_camFwdVec.x, _camFwdVec.z);
+      const fx = flatLen > 0.04 ? _camFwdVec.x : -Math.sin(this.cameraYaw);
+      const fz = flatLen > 0.04 ? _camFwdVec.z : -Math.cos(this.cameraYaw);
+      const invFlat = 1 / Math.max(0.04, Math.hypot(fx, fz));
+      const arcY = THREE.MathUtils.clamp(_camFwdVec.y + 0.22, -0.18, 0.72);
+      const cosArc = Math.sqrt(Math.max(0.04, 1 - arcY * arcY));
+      _aimDir.set(fx * invFlat * cosArc, arcY, fz * invFlat * cosArc).normalize();
     }
 
-    const flatYaw = Math.atan2(-_aimDir.x, -_aimDir.z);
-    this.player.yaw = flatYaw;
-    _aimDir.y = THREE.MathUtils.clamp(_aimDir.y + 0.18, -0.22, 0.72);
-    _aimDir.normalize();
+    const flatHoriz = Math.hypot(_aimDir.x, _aimDir.z);
+    if (flatHoriz > 0.02) {
+      this.player.yaw = Math.atan2(-_aimDir.x, -_aimDir.z);
+    }
 
     this.audio.playDuckThrow();
 
+    const proj: DuckProjectile = {
+      id: `proj-${this.localPlayerId}-${Date.now()}-${Math.floor(Math.random() * 1e5)}`,
+      ownerId: this.localPlayerId,
+      x: this.player.x + _aimDir.x * 0.45,
+      y: this.player.y + 1.05,
+      z: this.player.z + _aimDir.z * 0.45,
+      vx: _aimDir.x * DUCK_THROW_SPEED,
+      vy: _aimDir.y * DUCK_THROW_SPEED + DUCK_THROW_UP * 0.35,
+      vz: _aimDir.z * DUCK_THROW_SPEED,
+      age: 0,
+      targetId,
+    };
+    this.spawnVisualProjectile(proj);
+
     if (this.mpConnected) {
-      this.mpClient.sendThrowDuck(
-        _aimDir.x,
-        _aimDir.y,
-        _aimDir.z,
-        this.player.x,
-        this.player.y,
-        this.player.z,
-      );
-    } else {
-      const proj: DuckProjectile = {
-        id: `local-proj-${Date.now()}-${Math.random()}`,
-        ownerId: 'local',
-        x: this.player.x + _aimDir.x * 0.45,
-        y: this.player.y + 1.05,
-        z: this.player.z + _aimDir.z * 0.45,
-        vx: _aimDir.x * DUCK_THROW_SPEED,
-        vy: _aimDir.y * DUCK_THROW_SPEED + DUCK_THROW_UP * 0.35,
-        vz: _aimDir.z * DUCK_THROW_SPEED,
-        age: 0,
-      };
-      this.spawnVisualProjectile(proj);
+      if (this.peerRole === 'host') {
+        this.peerClient.send({
+          type: 'p2p:projectile_spawned',
+          projectile: proj,
+          throwerId: this.localPlayerId,
+          hand,
+        });
+      } else {
+        this.peerClient.send({
+          type: 'p2p:duck_throw',
+          projectile: proj,
+          hand,
+        });
+      }
+      this.peerClient.send({ type: 'p2p:player_state', player: this.buildLocalNetworkSnapshot() });
     }
     this.pushHudSnapshot(true);
   }
 
   private updateGameplayCamera(dt: number): void {
-    // Dual Camera Composition (Art Bible §4):
-    // - Exploration mode: wider distance (~8.4m), higher look point (boy below center), wider 56 deg FOV
-    // - Character mode: closer framing (~5.4m), focused 50 deg FOV when carrying stones, interacting, or inside colonnades
     const carrying = this.player.carriedStoneId !== null;
     const inColonnadeOrStairs = Math.abs(this.player.x) > 10.2 || this.player.standingOnStoneId !== null;
     const nearPickup = !carrying && findPickupCandidate(this.player, this.stones) !== null;
-    const useCharacterFraming = carrying || inColonnadeOrStairs || nearPickup;
+    const useFocusedFraming = carrying || inColonnadeOrStairs || nearPickup;
 
-    const targetDist = useCharacterFraming ? 5.45 : 8.45;
-    const targetPitchOffset = useCharacterFraming ? 0.045 : 0.0;
-    const targetFov = useCharacterFraming ? 50.5 : 56.0;
-    const targetLookOffsetY = useCharacterFraming ? 1.42 : 1.78;
+    const targetDist = useFocusedFraming ? 4.35 : 5.2;
+    const targetFov = useFocusedFraming ? 51.0 : 56.0;
 
-    this.cameraDistance = THREE.MathUtils.damp(this.cameraDistance, targetDist, 3.2, dt);
-    this.camLookOffsetY = THREE.MathUtils.damp(this.camLookOffsetY, targetLookOffsetY, 3.6, dt);
-    const nextFov = THREE.MathUtils.damp(this.camFov, targetFov, 3.2, dt);
+    this.cameraDistance = THREE.MathUtils.damp(this.cameraDistance, targetDist, 5.5, dt);
+    const nextFov = THREE.MathUtils.damp(this.camFov, targetFov, 4.5, dt);
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
       this.camFov = nextFov;
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
 
-    const effectivePitch = THREE.MathUtils.clamp(this.cameraPitch + targetPitchOffset, 0.14, 0.78);
-    const horizDist = Math.cos(effectivePitch) * this.cameraDistance;
-    const vertHeight = Math.sin(effectivePitch) * this.cameraDistance + 1.08;
+    this.computeShoulderCameraGoal(this.cameraPitch, this.cameraYaw, this.cameraDistance);
 
-    _camTarget.set(this.player.x, this.player.y + this.camLookOffsetY, this.player.z);
-    _camHeadOrigin.set(this.player.x, this.player.y + 1.22, this.player.z);
-    _camDesired.set(
-      this.player.x + Math.sin(this.cameraYaw) * horizDist,
-      Math.max(this.player.y + 0.55, this.player.y + vertHeight),
-      this.player.z + Math.cos(this.cameraYaw) * horizDist,
-    );
-
-    // Wall pull-in raycast from the boy's head to the desired camera position
-    _camRayDir.subVectors(_camDesired, _camHeadOrigin);
-    const desiredLen = _camRayDir.length();
-    if (desiredLen > 0.01) {
-      _camRayDir.divideScalar(desiredLen);
-      _raycaster.set(_camHeadOrigin, _camRayDir);
-      _raycaster.near = 0.05;
-      _raycaster.far = desiredLen;
-      const hits = _raycaster.intersectObjects(this.envAssets.environmentCollidersForCamera, true);
-      if (hits.length > 0 && hits[0].distance < desiredLen) {
-        const pullDist = Math.max(1.35, hits[0].distance - 0.35);
-        _camDesired.copy(_camHeadOrigin).addScaledVector(_camRayDir, pullDist);
-        _camDesired.y = Math.max(this.player.y + 0.55, _camDesired.y);
-      }
-    }
-
-    const camDamp = 1 - Math.exp(-11.5 * dt);
+    const camDamp = 1 - Math.exp(-15.5 * dt);
     this.camera.position.lerp(_camDesired, camDamp);
 
-    // Decaying trauma shake on heavy stone placements
     if (this.trauma > 0.001) {
-      const shake = this.trauma * this.trauma * 0.12;
+      const shake = this.trauma * this.trauma * 0.1;
       this.camera.position.x += (Math.random() - 0.5) * shake;
       this.camera.position.y += (Math.random() - 0.5) * shake;
       this.trauma = Math.max(0, this.trauma - dt * 2.4);
     }
 
-    this.camera.lookAt(_camTarget);
+    this.camera.quaternion.setFromEuler(_camEuler);
   }
 
   private syncVisuals(dt: number): void {
@@ -1748,6 +2085,12 @@ export class RuinsGameEngine {
       _lookTargetPos.set(closestStone.x, closestStone.y + STONE_SIZE * 0.5, closestStone.z);
     }
 
+    this.updateLockedTarget();
+    const lockedActor = this.lockedTargetId ? this.remotePlayers.get(this.lockedTargetId) : undefined;
+    if (lockedActor) {
+      _aimTarget.set(lockedActor.x, lockedActor.y + 0.95, lockedActor.z);
+    }
+
     const horizSpeed = Math.hypot(this.player.vx, this.player.vz);
     this.boy.updateAnimation({
       dt: safeDt,
@@ -1763,6 +2106,7 @@ export class RuinsGameEngine {
       justLanded: this.justLandedTimer > 0,
       isNearCube: pickupCandidate !== null,
       lookTargetPos: closestStone ? _lookTargetPos : null,
+      aimTargetPos: lockedActor ? _aimTarget : null,
     });
 
     // Update grounded contact shadow for the boy (fades & shrinks cleanly during jumps)
@@ -1793,6 +2137,16 @@ export class RuinsGameEngine {
       }
       remote.prevGrounded = remote.snapshot.grounded;
 
+      // Subtle rim-highlight + soft ground ring cue when locked inside our forward cone
+      const isTargeted = this.phase === 'playing' && remote.snapshot.id === this.lockedTargetId;
+      remote.highlightAmount = THREE.MathUtils.damp(remote.highlightAmount, isTargeted ? 1 : 0, 12, safeDt);
+      remote.rig.setTargetHighlight(remote.highlightAmount);
+      remote.targetRing.visible = remote.highlightAmount > 0.02;
+      if (remote.targetRing.visible) {
+        remote.targetRingMat.opacity = remote.highlightAmount * (0.44 + Math.sin(this.elapsed * 5.2) * 0.12);
+        remote.targetRing.scale.setScalar(0.96 + Math.sin(this.elapsed * 4.2) * 0.05);
+      }
+
       remote.rig.root.position.set(remote.x, remote.y, remote.z);
       remote.rig.root.rotation.y = remote.yaw;
       remote.rig.updateHeldDucks(remote.snapshot.leftHandDucks ?? 0, remote.snapshot.rightHandDucks ?? 0);
@@ -1810,6 +2164,7 @@ export class RuinsGameEngine {
         justLanded: remote.justLandedTimer > 0,
         isNearCube: false,
         lookTargetPos: null,
+        aimTargetPos: null,
       });
 
       const remoteGroundY = this.getShadowSupportY(remote.x, remote.z, remote.y, null);
@@ -1959,6 +2314,10 @@ export class RuinsGameEngine {
       pv.trail.dispose();
     }
     this.projectiles.clear();
+    for (const b of this.impactBounces) {
+      this.scene.remove(b.mesh);
+    }
+    this.impactBounces.length = 0;
   }
 
   private handleVisualProjectileImpact(
@@ -1970,6 +2329,8 @@ export class RuinsGameEngine {
     targetPlayerId?: string,
   ): void {
     const pv = this.projectiles.get(id);
+    const inVx = pv ? pv.data.vx : 0;
+    const inVz = pv ? pv.data.vz : 0;
     if (pv) {
       this.scene.remove(pv.mesh);
       this.scene.remove(pv.trail.mesh);
@@ -1977,16 +2338,75 @@ export class RuinsGameEngine {
       this.projectiles.delete(id);
     }
 
+    // Fun cartoon impact bounce + squash-and-stretch duck pop
+    const bounceMesh = this.duckFactory.createDuckMesh(0.76);
+    bounceMesh.position.set(x, Math.max(0.14, y), z);
+    bounceMesh.scale.set(1.38, 0.54, 1.38);
+    this.scene.add(bounceMesh);
+    const reboundSign = hit === 'ground' ? 0.25 : -0.22;
+    this.impactBounces.push({
+      mesh: bounceMesh,
+      vx: inVx * reboundSign + (Math.random() - 0.5) * 2.4,
+      vy: hit === 'ground' ? 3.8 : 4.5,
+      vz: inVz * reboundSign + (Math.random() - 0.5) * 2.4,
+      age: 0,
+      duration: 0.48,
+      spinX: (Math.random() > 0.5 ? 1 : -1) * 14,
+      spinZ: (Math.random() - 0.5) * 18,
+    });
+
     if (hit === 'player') {
       const isLocal = targetPlayerId === this.localPlayerId || targetPlayerId === 'local';
       this.audio.playDuckHit(isLocal);
       this.trauma = Math.min(1, this.trauma + (isLocal ? 0.36 : 0.16));
-      this.envAssets.spawnBurst(x, y, z, 0xffd84a, 14, 3.2);
+      // Golden yellow + orange + cream feather burst on opponent impact
+      this.envAssets.spawnBurst(x, y, z, 0xffe252, 12, 3.4);
+      this.envAssets.spawnBurst(x, y, z, 0xf69a2e, 6, 2.8);
+      this.envAssets.spawnBurst(x, y, z, 0xfff6d2, 7, 3.8);
     } else if (hit === 'stone' || hit === 'building') {
       this.audio.playDuckBlock();
-      this.envAssets.spawnBurst(x, y, z, hit === 'stone' ? 0xf6b974 : 0xffe484, 8, 2.3);
+      this.envAssets.spawnBurst(x, y, z, 0xffe252, 7, 2.6);
+      this.envAssets.spawnBurst(x, y, z, hit === 'stone' ? 0xf6b974 : 0xfff6d2, 5, 2.1);
     } else {
-      this.envAssets.spawnBurst(x, y, z, 0xf7e188, 6, 1.8);
+      this.envAssets.spawnBurst(x, y, z, 0xffe252, 6, 2.0);
+      this.envAssets.spawnBurst(x, y, z, 0xfff6d2, 4, 1.8);
+    }
+  }
+
+  private stepImpactBounces(dt: number): void {
+    for (let i = this.impactBounces.length - 1; i >= 0; i--) {
+      const b = this.impactBounces[i];
+      b.age += dt;
+      if (b.age >= b.duration) {
+        this.scene.remove(b.mesh);
+        this.impactBounces.splice(i, 1);
+        continue;
+      }
+
+      b.vy -= 16.0 * dt;
+      b.mesh.position.x += b.vx * dt;
+      b.mesh.position.y += b.vy * dt;
+      b.mesh.position.z += b.vz * dt;
+      if (b.mesh.position.y < 0.14) {
+        b.mesh.position.y = 0.14;
+        b.vy = Math.abs(b.vy) * 0.45;
+      }
+
+      b.mesh.rotation.x += b.spinX * dt;
+      b.mesh.rotation.z += b.spinZ * dt;
+
+      const t = b.age / b.duration;
+      // Squash on hit -> spring stretch -> smooth vanish
+      if (t < 0.25) {
+        const k = t / 0.25;
+        const sxz = THREE.MathUtils.lerp(1.38, 0.88, k);
+        const sy = THREE.MathUtils.lerp(0.54, 1.24, k);
+        b.mesh.scale.set(sxz, sy, sxz);
+      } else {
+        const k = (t - 0.25) / 0.75;
+        const fade = Math.max(0.01, 1 - k * k);
+        b.mesh.scale.set(fade * 0.96, fade * 1.04, fade * 0.96);
+      }
     }
   }
 
@@ -2022,29 +2442,56 @@ export class RuinsGameEngine {
     for (const [id, pv] of this.projectiles) {
       const res = stepDuckProjectile(pv.data, dt, this.stones, actors, WORLD_COLLIDERS, POND_ZONES);
       pv.mesh.position.set(pv.data.x, pv.data.y, pv.data.z);
+
+      // Playful tumbling spin & subtle lively squash/stretch in flight
       pv.mesh.rotation.x += pv.spinRate * dt;
-      pv.mesh.rotation.y += pv.spinRate * 0.65 * dt;
+      pv.mesh.rotation.y += pv.spinRate * 0.72 * dt;
+      pv.mesh.rotation.z += Math.sin(pv.data.age * 14) * 8.5 * dt;
+      const flyPulse = 1 + Math.sin(pv.data.age * 18) * 0.06;
+      pv.mesh.scale.set(flyPulse, 1 / Math.sqrt(flyPulse), flyPulse);
+
       _projWorldPos.set(pv.data.x, pv.data.y, pv.data.z);
       pv.trail.pushPoint(_projWorldPos, this.camera.position);
 
       if (res.impact) {
-        if (!this.mpConnected) {
+        const isAuthoritative = this.roomMode === 'ai' || !this.mpConnected || this.peerRole === 'host';
+        if (isAuthoritative) {
+          let impactedHp: number | undefined;
           if (res.impact.hit === 'player' && res.impact.targetPlayerId && !this.winnerName) {
-            if (res.impact.targetPlayerId === 'local') {
+            if (res.impact.targetPlayerId === this.localPlayerId) {
               this.player.hp = Math.max(0, this.player.hp - 1);
-              if (this.player.hp === 0 && this.offlineBot) {
-                this.winnerName = this.offlineBot.name;
+              impactedHp = this.player.hp;
+              if (this.player.hp === 0) {
+                const opp = this.offlineBot ?? Array.from(this.remotePlayers.values())[0]?.snapshot;
+                this.winnerName = opp ? opp.name : 'Opponent';
+                this.opponentScore += 1;
                 this.offlineResetTimer = 3.5;
               }
             } else if (this.offlineBot && res.impact.targetPlayerId === this.offlineBot.id) {
               this.offlineBot.hp = Math.max(0, this.offlineBot.hp - 1);
+              impactedHp = this.offlineBot.hp;
               if (this.offlineBot.hp === 0) {
                 this.winnerName = this.playerName;
+                this.localScore += 1;
                 this.offlineResetTimer = 3.5;
                 this.audio.playCairnCelebration();
               }
+            } else {
+              const remote = this.remotePlayers.get(res.impact.targetPlayerId);
+              if (remote) {
+                remote.snapshot.hp = Math.max(0, remote.snapshot.hp - 1);
+                impactedHp = remote.snapshot.hp;
+                this.refreshRemoteNameplate(remote);
+                if (remote.snapshot.hp === 0) {
+                  this.winnerName = this.playerName;
+                  this.localScore += 1;
+                  this.offlineResetTimer = 3.5;
+                  this.audio.playCairnCelebration();
+                }
+              }
             }
           }
+
           this.handleVisualProjectileImpact(
             id,
             res.impact.hit,
@@ -2053,9 +2500,28 @@ export class RuinsGameEngine {
             res.impact.z,
             res.impact.targetPlayerId,
           );
+
+          if (this.mpConnected && this.peerRole === 'host') {
+            const guestRemote = this.remotePlayers.get('peer-guest');
+            this.peerClient.send({
+              type: 'p2p:projectile_impact',
+              id,
+              hit: res.impact.hit,
+              x: res.impact.x,
+              y: res.impact.y,
+              z: res.impact.z,
+              targetPlayerId: res.impact.targetPlayerId,
+              targetHp: impactedHp,
+              hostHp: this.player.hp,
+              guestHp: guestRemote ? guestRemote.snapshot.hp : MAX_HP,
+              hostScore: this.localScore,
+              guestScore: this.opponentScore,
+              winnerName: this.winnerName,
+            });
+          }
           this.pushHudSnapshot(true);
         } else {
-          // Wait briefly for server authoritative impact, or clean up if aged out
+          // Guest waits briefly for Host authoritative impact
           pv.mesh.visible = false;
         }
       } else if (pv.data.age > 5.0) {
@@ -2064,6 +2530,32 @@ export class RuinsGameEngine {
         pv.trail.dispose();
         this.projectiles.delete(id);
       }
+    }
+  }
+
+  private stepPeerHostTimers(dt: number): void {
+    if (this.winnerName) {
+      this.offlineResetTimer -= dt;
+      if (this.offlineResetTimer <= 0) {
+        this.restartGame();
+      }
+      return;
+    }
+
+    let respawned = false;
+    for (const d of this.ducks) {
+      if (!d.active && (d.respawnTimer ?? 0) > 0) {
+        d.respawnTimer = (d.respawnTimer ?? 0) - dt;
+        if (d.respawnTimer <= 0) {
+          d.respawnTimer = 0;
+          d.active = true;
+          respawned = true;
+        }
+      }
+    }
+    if (respawned) {
+      this.applyServerDucks(this.ducks);
+      this.peerClient.send({ type: 'p2p:ducks_sync', ducks: this.ducks });
     }
   }
 
@@ -2275,6 +2767,7 @@ export class RuinsGameEngine {
         }
 
         existing.rig.root.remove(existing.nameplate);
+        existing.rig.root.remove(existing.targetRing);
         existing.nameplateTex.dispose();
         existing.nameplateMat.dispose();
         existing.shadow.dispose();
@@ -2284,6 +2777,8 @@ export class RuinsGameEngine {
         const newRig = createCharacterRig(snap.character, this.duckFactory);
         newRig.root.position.set(existing.x, existing.y, existing.z);
         newRig.root.rotation.y = existing.yaw;
+        newRig.setTargetHighlight(existing.highlightAmount);
+        newRig.root.add(existing.targetRing);
         const np = createNameplateSprite(snap.name, snap.character, snap.hp);
         newRig.root.add(np.sprite);
         this.scene.add(newRig.root);
@@ -2312,6 +2807,20 @@ export class RuinsGameEngine {
     rig.root.rotation.y = snap.yaw;
     const np = createNameplateSprite(snap.name, snap.character, snap.hp);
     rig.root.add(np.sprite);
+
+    const ringGeo = new THREE.RingGeometry(0.46, 0.57, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const targetRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe262,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const targetRing = new THREE.Mesh(ringGeo, targetRingMat);
+    targetRing.position.set(0, 0.025, 0);
+    targetRing.visible = false;
+    rig.root.add(targetRing);
+
     this.scene.add(rig.root);
     const shadow = this.contactShadowSystem.attachShadow(rig.root, { radius: 1.08 });
 
@@ -2319,6 +2828,9 @@ export class RuinsGameEngine {
       snapshot: snap,
       rig,
       shadow,
+      targetRing,
+      targetRingMat,
+      highlightAmount: 0,
       nameplate: np.sprite,
       nameplateTex: np.texture,
       nameplateMat: np.material,
@@ -2349,6 +2861,9 @@ export class RuinsGameEngine {
       }
     }
     actor.rig.root.remove(actor.nameplate);
+    actor.rig.root.remove(actor.targetRing);
+    actor.targetRing.geometry.dispose();
+    actor.targetRingMat.dispose();
     actor.nameplateTex.dispose();
     actor.nameplateMat.dispose();
     actor.shadow.dispose();
@@ -2467,6 +2982,11 @@ export class RuinsGameEngine {
       this.player.rightHandDucks,
       this.winnerName ?? '',
       ducksInPonds,
+      this.localScore,
+      this.opponentScore,
+      this.peerStatus,
+      this.peerError ?? '',
+      this.peerRole ?? '',
       remoteList.map((r) => `${r.id}:${r.name}:${r.character}:${r.hp}`).join(','),
     ].join('|');
 
@@ -2499,6 +3019,11 @@ export class RuinsGameEngine {
       opponentIsBot: Boolean(primaryOpponent?.isBot),
       winnerName: this.winnerName,
       ducksInPonds,
+      localScore: this.localScore,
+      opponentScore: this.opponentScore,
+      peerStatus: this.peerStatus,
+      peerError: this.peerError,
+      peerRole: this.peerRole,
     });
   }
 
@@ -2513,8 +3038,10 @@ export class RuinsGameEngine {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('visibilitychange', this.handleWindowBlur);
+    document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
 
     const dom = this.renderer.domElement;
+    dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
     window.removeEventListener('pointermove', this.handlePointerMove);
@@ -2524,7 +3051,7 @@ export class RuinsGameEngine {
     this.gestureControls?.destroy();
     this.gestureControls = null;
 
-    this.mpClient.dispose();
+    this.peerClient.dispose();
     this.clearRemotePlayers();
     this.clearAllProjectiles();
     for (const dv of this.duckVisuals.values()) {

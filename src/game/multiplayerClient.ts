@@ -270,8 +270,16 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'duck:grab', duckId, px, py, pz });
   }
 
-  public sendThrowDuck(dirX: number, dirY: number, dirZ: number, px: number, py: number, pz: number): void {
-    this.sendRaw({ type: 'duck:throw', dirX, dirY, dirZ, px, py, pz });
+  public sendThrowDuck(
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    px: number,
+    py: number,
+    pz: number,
+    targetId?: string | null,
+  ): void {
+    this.sendRaw({ type: 'duck:throw', dirX, dirY, dirZ, px, py, pz, targetId: targetId ?? null });
   }
 
   public sendResetStones(): void {

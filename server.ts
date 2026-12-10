@@ -707,6 +707,14 @@ export async function startServer(listenPort: number = PORT) {
         const dirY = rawDy / len;
         const dirZ = rawDz / len;
 
+        const rawTargetId = typeof msg.targetId === 'string' ? msg.targetId : null;
+        const validTargetId =
+          rawTargetId &&
+          rawTargetId !== activePlayer.id &&
+          (room.players.has(rawTargetId) || (room.bot && room.bot.id === rawTargetId))
+            ? rawTargetId
+            : null;
+
         const proj: DuckProjectile = {
           id: randomUUID(),
           ownerId: activePlayer.id,
@@ -717,6 +725,7 @@ export async function startServer(listenPort: number = PORT) {
           vy: dirY * DUCK_THROW_SPEED + DUCK_THROW_UP * 0.35,
           vz: dirZ * DUCK_THROW_SPEED,
           age: 0,
+          targetId: validTargetId,
         };
         room.projectiles.push(proj);
         broadcastRoom(room, {

@@ -24,8 +24,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   const handleCopyInvite = async () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('room', hud.roomCode);
-    url.searchParams.set('mode', hud.roomMode);
+    url.searchParams.set('peer', hud.roomCode);
     try {
       await navigator.clipboard.writeText(url.toString());
       setCopiedInvite(true);
@@ -80,6 +79,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                     />
                   </div>
                 </div>
+                <div className="w-px h-8 bg-[#cbb899]" aria-hidden="true" />
+                <div className="text-center leading-tight">
+                  <div className="text-[10px] font-bold tracking-wider uppercase text-[#56677d]">
+                    Score
+                  </div>
+                  <div className="text-sm font-bold tabular-nums text-[#253244]" data-testid="match-score">
+                    {hud.localScore} - {hud.opponentScore}
+                  </div>
+                </div>
               </>
             )}
           </div>
@@ -121,23 +129,29 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Compact Multiplayer Room & Character Switcher */}
+          {/* Compact Mode / Room & Character Switcher */}
           <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 border-[#3a495e] bg-[#f7eedc]/95 shadow-[0_3px_0_rgba(44,58,78,0.82)] text-[#253244]">
             <button
               type="button"
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
-                handleCopyInvite();
+                if (hud.roomMode === 'multiplayer') handleCopyInvite();
               }}
-              title="Copy room invite link"
+              title={hud.roomMode === 'multiplayer' ? 'Copy room invite link' : 'Single-Player vs AI Bot'}
               className="text-left leading-tight cursor-pointer hover:opacity-80"
             >
               <div className="text-[10px] font-bold tracking-wider uppercase text-[#56677d]">
-                {copiedInvite ? 'Link Copied' : `Room: ${hud.roomCode}`}
+                {hud.roomMode === 'multiplayer'
+                  ? copiedInvite
+                    ? 'Link Copied'
+                    : `Room ${hud.roomCode}`
+                  : 'Single-Player'}
               </div>
               <div className="text-sm font-bold tabular-nums" data-testid="player-count">
-                {hud.playerCount} {hud.playerCount === 1 ? 'Player' : 'Players'}
+                {hud.roomMode === 'multiplayer'
+                  ? `${hud.playerCount} Players`
+                  : 'vs. AI Bot'}
               </div>
             </button>
 
@@ -316,10 +330,10 @@ export const GameHud: React.FC<GameHudProps> = ({
           style={{ textShadow: '0 1px 6px rgba(255, 250, 238, 0.92)' }}
         >
           {hud.carryingStone
-            ? 'Holding Red Block (Shields Ducks) · E Place · Space Jump · Move Mouse to Look'
+            ? 'Holding Red Block (Shields Ducks) · E / Right-Click Place · Space Jump · ESC Pause'
             : totalHeldDucks > 0
-              ? 'Left Click Throw Duck · Move Mouse to Look · E Grab More (2/hand max)'
-              : 'Move Mouse to Look · E Grab Pond Ducks (2/hand) or Red Blocks · Hide behind ruins'}
+              ? 'Left-Click Throw Duck · E / Right-Click Grab More (2/hand) · ESC Pause'
+              : 'Mouse Aim · WASD Move · E / Right-Click Grab Ducks or Red Blocks · ESC Pause'}
         </p>
       </div>
     </div>

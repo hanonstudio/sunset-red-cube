@@ -1,8 +1,21 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildBoyAnimationClips } from './autoRig';
 import { createRubberDuckFactory, type DuckAssetFactory } from './duckModel';
 import { applyPainterlyToonStyle } from './shaders';
 import type { CharacterKind } from './types';
+
+function easeInOutCubic(t: number): number {
+  const x = THREE.MathUtils.clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+function easeOutCubic(t: number): number {
+  const x = THREE.MathUtils.clamp(t, 0, 1);
+  return 1 - Math.pow(1 - x, 3);
+}
+
+const THROW_ANIM_DURATION = 0.44;
 
 export interface StylizedEyeRig {
   leftEye: THREE.Mesh;
@@ -48,6 +61,7 @@ export interface BoyCharacterRig {
   carryAnchor: THREE.Group;
   updateHeldDucks: (leftCount: number, rightCount: number) => void;
   triggerThrowAnim: (hand: 'left' | 'right') => void;
+  setTargetHighlight: (amount: number) => void;
   updateAnimation: (params: {
     dt: number;
     elapsed: number;
@@ -62,6 +76,7 @@ export interface BoyCharacterRig {
     justLanded?: boolean;
     isNearCube?: boolean;
     lookTargetPos?: THREE.Vector3 | null;
+    aimTargetPos?: THREE.Vector3 | null;
   }) => void;
   dispose: () => void;
 }
@@ -996,15 +1011,39 @@ export function createCharacterRig(
   const qCarryRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.98, 0.34, -0.24, 'XYZ'));
   const qCarryRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.22, 0.08, 0, 'XYZ'));
 
-  const qHoldDuckLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.42, -0.18, 0.14, 'XYZ'));
-  const qHoldDuckLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.62, -0.06, 0, 'XYZ'));
-  const qHoldDuckRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.42, 0.18, -0.14, 'XYZ'));
-  const qHoldDuckRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.62, 0.06, 0, 'XYZ'));
+  const qHoldDuckLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.34, -0.14, -0.14, 'XYZ'));
+  const qHoldDuckLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.56, -0.06, 0, 'XYZ'));
+  const qHoldDuckRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.34, 0.14, 0.14, 'XYZ'));
+  const qHoldDuckRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.56, 0.06, 0, 'XYZ'));
 
-  const qThrowLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.45, -0.1, 0.28, 'XYZ'));
-  const qThrowLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.1, 0, 0, 'XYZ'));
-  const qThrowRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.45, 0.1, -0.28, 'XYZ'));
-  const qThrowRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.1, 0, 0, 'XYZ'));
+  // 3-part Throw Keyframe Quaternions (Anticipation wind-up -> Whip release -> Cross-body follow-through)
+  const qWindupLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.76, -0.34, -0.32, 'XYZ'));
+  const qWindupLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.16, -0.12, 0, 'XYZ'));
+  const qWindupRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.76, 0.34, 0.32, 'XYZ'));
+  const qWindupRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.16, 0.12, 0, 'XYZ'));
+
+  const qWhipLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.56, 0.28, 0.22, 'XYZ'));
+  const qWhipLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, 0.06, 0, 'XYZ'));
+  const qWhipRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.56, -0.28, -0.22, 'XYZ'));
+  const qWhipRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, -0.06, 0, 'XYZ'));
+
+  const qFollowLeftUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.54, 0.22, 0.16, 'XYZ'));
+  const qFollowLeftFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.28, 0.05, 0, 'XYZ'));
+  const qFollowRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.54, -0.22, -0.16, 'XYZ'));
+  const qFollowRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.28, -0.05, 0, 'XYZ'));
+
+  const qThrowScratchUpper = new THREE.Quaternion();
+  const qThrowScratchFore = new THREE.Quaternion();
+  const highlightMaterials: THREE.MeshStandardMaterial[] = [
+    skinMat as THREE.MeshStandardMaterial,
+    sweaterMat as THREE.MeshStandardMaterial,
+    shortsMat as THREE.MeshStandardMaterial,
+    capYellowMat as THREE.MeshStandardMaterial,
+    billOrangeMat as THREE.MeshStandardMaterial,
+    bootMintMat as THREE.MeshStandardMaterial,
+    bootOrangeMat as THREE.MeshStandardMaterial,
+  ];
+  let currentHighlightWeight = 0;
 
   const gltfLoader = new GLTFLoader();
   const glbUrl = isGirl ? './assets/models/girl_character.glb' : './assets/models/boy_character.glb';
@@ -1052,6 +1091,7 @@ export function createCharacterRig(
             m.needsUpdate = true;
             if (m instanceof THREE.MeshStandardMaterial) {
               applyPainterlyToonStyle(m, toonOpts);
+              highlightMaterials.push(m);
               if (m.map) track(m.map);
             }
             track(m);
@@ -1061,8 +1101,11 @@ export function createCharacterRig(
       });
 
       const mixer = new THREE.AnimationMixer(gltf.scene);
+      const smoothClips = buildBoyAnimationClips();
       const findAction = (clipName: string) => {
-        const clip = THREE.AnimationClip.findByName(gltf.animations, clipName);
+        const clip =
+          THREE.AnimationClip.findByName(smoothClips, clipName) ??
+          THREE.AnimationClip.findByName(gltf.animations, clipName);
         if (!clip) return undefined;
         const action = mixer.clipAction(clip);
         action.play();
@@ -1152,6 +1195,58 @@ export function createCharacterRig(
     },
   );
 
+  const computeThreePhaseThrow = (
+    timer: number,
+    isLeft: boolean,
+  ): { blend: number; torsoYaw: number; torsoPitch: number; upperQ: THREE.Quaternion; foreQ: THREE.Quaternion } => {
+    const p = THREE.MathUtils.clamp(1 - timer / THROW_ANIM_DURATION, 0, 1);
+    const side = isLeft ? 1 : -1;
+    const qWindU = isLeft ? qWindupLeftUpper : qWindupRightUpper;
+    const qWindF = isLeft ? qWindupLeftFore : qWindupRightFore;
+    const qWhipU = isLeft ? qWhipLeftUpper : qWhipRightUpper;
+    const qWhipF = isLeft ? qWhipLeftFore : qWhipRightFore;
+    const qFolU = isLeft ? qFollowLeftUpper : qFollowRightUpper;
+    const qFolF = isLeft ? qFollowLeftFore : qFollowRightFore;
+
+    if (p < 0.24) {
+      // Phase 1: Anticipation (pull arm back + coil torso)
+      const u = easeInOutCubic(p / 0.24);
+      qThrowScratchUpper.copy(qWindU);
+      qThrowScratchFore.copy(qWindF);
+      return {
+        blend: u,
+        torsoYaw: side * 0.24 * u,
+        torsoPitch: -0.09 * u,
+        upperQ: qThrowScratchUpper,
+        foreQ: qThrowScratchFore,
+      };
+    }
+    if (p < 0.54) {
+      // Phase 2: Whip forward release
+      const u = easeOutCubic((p - 0.24) / 0.30);
+      qThrowScratchUpper.copy(qWindU).slerp(qWhipU, u);
+      qThrowScratchFore.copy(qWindF).slerp(qWhipF, u);
+      return {
+        blend: 1,
+        torsoYaw: THREE.MathUtils.lerp(side * 0.24, -side * 0.28, u),
+        torsoPitch: THREE.MathUtils.lerp(-0.09, 0.16, u),
+        upperQ: qThrowScratchUpper,
+        foreQ: qThrowScratchFore,
+      };
+    }
+    // Phase 3: Cross-body follow-through & smooth relax back to idle/run
+    const u = easeInOutCubic((p - 0.54) / 0.46);
+    qThrowScratchUpper.copy(qWhipU).slerp(qFolU, Math.min(1, u * 1.35));
+    qThrowScratchFore.copy(qWhipF).slerp(qFolF, Math.min(1, u * 1.35));
+    return {
+      blend: 1 - u,
+      torsoYaw: -side * 0.28 * (1 - u),
+      torsoPitch: 0.16 * (1 - u),
+      upperQ: qThrowScratchUpper,
+      foreQ: qThrowScratchFore,
+    };
+  };
+
   const updateAnimation: BoyCharacterRig['updateAnimation'] = ({
     dt,
     elapsed,
@@ -1166,6 +1261,7 @@ export function createCharacterRig(
     justLanded = false,
     isNearCube = false,
     lookTargetPos = null,
+    aimTargetPos = null,
   }) => {
     const safeDt = Math.min(dt, 0.04);
     const normalizedMove = Math.min(1, speed / 4.8);
@@ -1237,63 +1333,118 @@ export function createCharacterRig(
 
       mixer.update(safeDt);
 
-      const safeThrowDt = safeDt;
-      leftThrowTimer = Math.max(0, leftThrowTimer - safeThrowDt);
-      rightThrowTimer = Math.max(0, rightThrowTimer - safeThrowDt);
+      leftThrowTimer = Math.max(0, leftThrowTimer - safeDt);
+      rightThrowTimer = Math.max(0, rightThrowTimer - safeDt);
 
-      // 2. Smoothly blend upper-body cradling pose on arm bones when carrying a red stone, holding ducks, or throwing
+      // 2. Smooth cubic-eased upper-body holding / carrying / throwing arm blends
       glbState.carryBlend = THREE.MathUtils.lerp(
         glbState.carryBlend,
         carrying ? 1 : 0,
-        1 - Math.exp(-14 * safeDt),
+        1 - Math.exp(-12 * safeDt),
       );
       glbState.leftHoldBlend = THREE.MathUtils.lerp(
         glbState.leftHoldBlend,
         !carrying && leftDuckCount > 0 ? 1 : 0,
-        1 - Math.exp(-14 * safeDt),
+        1 - Math.exp(-10 * safeDt),
       );
       glbState.rightHoldBlend = THREE.MathUtils.lerp(
         glbState.rightHoldBlend,
         !carrying && rightDuckCount > 0 ? 1 : 0,
-        1 - Math.exp(-14 * safeDt),
+        1 - Math.exp(-10 * safeDt),
       );
 
-      if (glbState.carryBlend > 0.01) {
-        bones.leftUpperArm?.quaternion.slerp(qCarryLeftUpper, glbState.carryBlend);
-        bones.leftForearm?.quaternion.slerp(qCarryLeftFore, glbState.carryBlend);
-        bones.rightUpperArm?.quaternion.slerp(qCarryRightUpper, glbState.carryBlend);
-        bones.rightForearm?.quaternion.slerp(qCarryRightFore, glbState.carryBlend);
+      const carryEased = easeInOutCubic(glbState.carryBlend);
+      // Let held-duck arms blend naturally with walk/run swing (stronger at idle, gentler while running)
+      const swingRetention = 1 - normalizedMove * 0.38;
+      const leftHoldEased = easeInOutCubic(glbState.leftHoldBlend) * 0.72 * swingRetention;
+      const rightHoldEased = easeInOutCubic(glbState.rightHoldBlend) * 0.72 * swingRetention;
+
+      if (carryEased > 0.01) {
+        bones.leftUpperArm?.quaternion.slerp(qCarryLeftUpper, carryEased);
+        bones.leftForearm?.quaternion.slerp(qCarryLeftFore, carryEased);
+        bones.rightUpperArm?.quaternion.slerp(qCarryRightUpper, carryEased);
+        bones.rightForearm?.quaternion.slerp(qCarryRightFore, carryEased);
       } else {
-        if (glbState.leftHoldBlend > 0.01) {
-          bones.leftUpperArm?.quaternion.slerp(qHoldDuckLeftUpper, glbState.leftHoldBlend);
-          bones.leftForearm?.quaternion.slerp(qHoldDuckLeftFore, glbState.leftHoldBlend);
+        if (leftHoldEased > 0.01) {
+          bones.leftUpperArm?.quaternion.slerp(qHoldDuckLeftUpper, leftHoldEased);
+          bones.leftForearm?.quaternion.slerp(qHoldDuckLeftFore, leftHoldEased);
         }
-        if (glbState.rightHoldBlend > 0.01) {
-          bones.rightUpperArm?.quaternion.slerp(qHoldDuckRightUpper, glbState.rightHoldBlend);
-          bones.rightForearm?.quaternion.slerp(qHoldDuckRightFore, glbState.rightHoldBlend);
+        if (rightHoldEased > 0.01) {
+          bones.rightUpperArm?.quaternion.slerp(qHoldDuckRightUpper, rightHoldEased);
+          bones.rightForearm?.quaternion.slerp(qHoldDuckRightFore, rightHoldEased);
         }
       }
 
+      let throwTorsoYaw = 0;
+      let throwTorsoPitch = 0;
       if (leftThrowTimer > 0) {
-        const tw = Math.sin((leftThrowTimer / 0.24) * Math.PI);
-        bones.leftUpperArm?.quaternion.slerp(qThrowLeftUpper, tw * 0.9);
-        bones.leftForearm?.quaternion.slerp(qThrowLeftFore, tw * 0.9);
+        const res = computeThreePhaseThrow(leftThrowTimer, true);
+        if (res.blend > 0.005) {
+          bones.leftUpperArm?.quaternion.slerp(res.upperQ, res.blend);
+          bones.leftForearm?.quaternion.slerp(res.foreQ, res.blend);
+          throwTorsoYaw += res.torsoYaw;
+          throwTorsoPitch += res.torsoPitch;
+        }
       }
       if (rightThrowTimer > 0) {
-        const tw = Math.sin((rightThrowTimer / 0.24) * Math.PI);
-        bones.rightUpperArm?.quaternion.slerp(qThrowRightUpper, tw * 0.9);
-        bones.rightForearm?.quaternion.slerp(qThrowRightFore, tw * 0.9);
+        const res = computeThreePhaseThrow(rightThrowTimer, false);
+        if (res.blend > 0.005) {
+          bones.rightUpperArm?.quaternion.slerp(res.upperQ, res.blend);
+          bones.rightForearm?.quaternion.slerp(res.foreQ, res.blend);
+          throwTorsoYaw += res.torsoYaw;
+          throwTorsoPitch += res.torsoPitch;
+        }
       }
 
-      // 3. Turn banking + subtle forward lean on Spine
+      // 3. Head & Upper-Torso Aim Tracking (toward locked opponent when holding a duck, else nearby stone)
+      let targetYaw = 0;
+      let targetPitch = 0;
+      let torsoLookYaw = 0;
+      let gazeTargetX = 0;
+      let gazeTargetY = 0;
+
+      const activeLookPos = aimTargetPos ?? lookTargetPos;
+      if (activeLookPos) {
+        _lookLocal.copy(activeLookPos);
+        root.worldToLocal(_lookLocal);
+        const forwardDist = -_lookLocal.z;
+        const dist = Math.hypot(_lookLocal.x, _lookLocal.z);
+        const maxLookDist = aimTargetPos ? 30.0 : 6.2;
+        if (dist < maxLookDist && (aimTargetPos ? forwardDist > -3.5 : forwardDist > -0.75)) {
+          const denomZ = Math.max(0.55, Math.abs(forwardDist));
+          const rawYaw = Math.atan2(-_lookLocal.x, denomZ);
+          const yaw = THREE.MathUtils.clamp(rawYaw, -0.82, 0.82);
+          const pitch = THREE.MathUtils.clamp(Math.atan2(_lookLocal.y - 0.90, denomZ), -0.28, 0.28);
+          targetYaw = aimTargetPos ? yaw * 0.56 : yaw * 0.45;
+          targetPitch = -pitch * 0.34;
+          torsoLookYaw = aimTargetPos ? THREE.MathUtils.clamp(yaw * 0.34, -0.32, 0.32) : 0;
+          gazeTargetX = THREE.MathUtils.clamp(yaw * 0.24, -0.14, 0.14);
+          gazeTargetY = THREE.MathUtils.clamp(pitch * 0.22, -0.12, 0.12);
+        }
+      }
+      const headLerp = easeOutCubic(Math.min(1, safeDt * 7.5));
+      glbState.headLookYaw = THREE.MathUtils.lerp(glbState.headLookYaw, targetYaw, headLerp);
+      glbState.headLookPitch = THREE.MathUtils.lerp(glbState.headLookPitch, targetPitch, headLerp);
+
+      // 4. Turn banking + subtle forward lean + throw/aim torso twist on Spine & Chest
       const leanSign = grounded ? 0.04 * runBlend + (carrying ? 0.02 : 0) : THREE.MathUtils.clamp(vy * 0.012, -0.08, 0.08);
       const bankZ = THREE.MathUtils.clamp(turnRate * 0.035, -0.10, 0.10);
       if (bones.spine) {
-        bones.spine.rotation.x += leanSign;
+        bones.spine.rotation.x += leanSign + throwTorsoPitch * 0.45;
+        bones.spine.rotation.y += throwTorsoYaw * 0.42 + torsoLookYaw * 0.45;
         bones.spine.rotation.z += bankZ;
       }
+      if (bones.chest) {
+        bones.chest.rotation.x += throwTorsoPitch * 0.55;
+        bones.chest.rotation.y += throwTorsoYaw * 0.58 + torsoLookYaw * 0.55;
+      }
 
-      // 4. Secondary spring bounce on Satchel; keep Boy Cap seated with tiny nod, and keep Girl bucket hat firmly rigid to Head
+      if (bones.head) {
+        bones.head.rotation.y += glbState.headLookYaw;
+        bones.head.rotation.x += glbState.headLookPitch;
+      }
+
+      // 5. Secondary spring bounce on Satchel; keep Boy Cap seated with tiny nod, and Girl bucket hat rigid
       if (bones.satchel) {
         bones.satchel.rotation.x = satchelSwingX * 0.55;
         bones.satchel.rotation.z = satchelSwingZ * 0.45;
@@ -1303,35 +1454,6 @@ export function createCharacterRig(
           ? Math.sin(elapsed * 10.5) * Math.min(speed * 0.004, 0.015)
           : THREE.MathUtils.clamp(-vy * 0.005, -0.02, 0.02);
         bones.cap.rotation.set(capBounce, 0, 0);
-      }
-
-      // 5. Gentle Head & Eye Tracking toward nearest red stone (adjusted for +Z local GLB space)
-      let targetYaw = 0;
-      let targetPitch = 0;
-      let gazeTargetX = 0;
-      let gazeTargetY = 0;
-
-      if (lookTargetPos) {
-        _lookLocal.copy(lookTargetPos);
-        root.worldToLocal(_lookLocal);
-        const forwardDist = -_lookLocal.z;
-        const dist = Math.hypot(_lookLocal.x, _lookLocal.z);
-        if (dist < 6.2 && forwardDist > -0.75) {
-          const denomZ = Math.max(0.55, forwardDist);
-          const yaw = THREE.MathUtils.clamp(Math.atan2(-_lookLocal.x, denomZ), -0.50, 0.50);
-          const pitch = THREE.MathUtils.clamp(Math.atan2(_lookLocal.y - 0.90, denomZ), -0.26, 0.26);
-          targetYaw = yaw * 0.45;
-          targetPitch = -pitch * 0.30;
-          gazeTargetX = THREE.MathUtils.clamp(yaw * 0.22, -0.13, 0.13);
-          gazeTargetY = THREE.MathUtils.clamp(pitch * 0.20, -0.11, 0.11);
-        }
-      }
-      const headLerp = Math.min(1, safeDt * 6.0);
-      glbState.headLookYaw = THREE.MathUtils.lerp(glbState.headLookYaw, targetYaw, headLerp);
-      glbState.headLookPitch = THREE.MathUtils.lerp(glbState.headLookPitch, targetPitch, headLerp);
-      if (bones.head) {
-        bones.head.rotation.y += glbState.headLookYaw;
-        bones.head.rotation.x += glbState.headLookPitch;
       }
 
       // 6. Squash & stretch + breathing on GLB wrapper
@@ -1361,10 +1483,33 @@ export function createCharacterRig(
       return;
     }
 
-    // Fallback procedural animation for the first few milliseconds while GLB loads
-    const targetLeanX = grounded ? -0.14 * runBlend - (carrying ? 0.04 : 0) : THREE.MathUtils.clamp(-vy * 0.025, -0.16, 0.14);
+    // Fallback procedural animation (eased interpolation + 3-part throw + torso look)
+    leftThrowTimer = Math.max(0, leftThrowTimer - safeDt);
+    rightThrowTimer = Math.max(0, rightThrowTimer - safeDt);
+
+    let procTorsoYaw = 0;
+    let procTorsoPitch = 0;
+    if (aimTargetPos) {
+      _lookLocal.copy(aimTargetPos);
+      root.worldToLocal(_lookLocal);
+      const yaw = THREE.MathUtils.clamp(Math.atan2(-_lookLocal.x, Math.max(0.55, -_lookLocal.z)), -0.7, 0.7);
+      procTorsoYaw += yaw * 0.28;
+    }
+    if (leftThrowTimer > 0) {
+      const p = THREE.MathUtils.clamp(1 - leftThrowTimer / THROW_ANIM_DURATION, 0, 1);
+      procTorsoYaw += p < 0.24 ? 0.22 * easeInOutCubic(p / 0.24) : p < 0.54 ? THREE.MathUtils.lerp(0.22, -0.26, easeOutCubic((p - 0.24) / 0.30)) : -0.26 * (1 - easeInOutCubic((p - 0.54) / 0.46));
+      procTorsoPitch += p < 0.24 ? 0.08 * easeInOutCubic(p / 0.24) : p < 0.54 ? THREE.MathUtils.lerp(0.08, -0.14, easeOutCubic((p - 0.24) / 0.30)) : -0.14 * (1 - easeInOutCubic((p - 0.54) / 0.46));
+    }
+    if (rightThrowTimer > 0) {
+      const p = THREE.MathUtils.clamp(1 - rightThrowTimer / THROW_ANIM_DURATION, 0, 1);
+      procTorsoYaw += p < 0.24 ? -0.22 * easeInOutCubic(p / 0.24) : p < 0.54 ? THREE.MathUtils.lerp(-0.22, 0.26, easeOutCubic((p - 0.24) / 0.30)) : 0.26 * (1 - easeInOutCubic((p - 0.54) / 0.46));
+      procTorsoPitch += p < 0.24 ? 0.08 * easeInOutCubic(p / 0.24) : p < 0.54 ? THREE.MathUtils.lerp(0.08, -0.14, easeOutCubic((p - 0.24) / 0.30)) : -0.14 * (1 - easeInOutCubic((p - 0.54) / 0.46));
+    }
+
+    const targetLeanX = (grounded ? -0.12 * runBlend - (carrying ? 0.04 : 0) : THREE.MathUtils.clamp(-vy * 0.025, -0.16, 0.14)) + procTorsoPitch;
     const targetBankZ = THREE.MathUtils.clamp(-turnRate * 0.045, -0.16, 0.16);
     upperBodyPivot.rotation.x += (targetLeanX - upperBodyPivot.rotation.x) * damp;
+    upperBodyPivot.rotation.y += (procTorsoYaw - upperBodyPivot.rotation.y) * damp;
     upperBodyPivot.rotation.z += (targetBankZ - upperBodyPivot.rotation.z) * damp;
 
     if (grounded) {
@@ -1387,13 +1532,34 @@ export function createCharacterRig(
         rightElbowPivot.rotation.x += (0.42 - rightElbowPivot.rotation.x) * damp;
       } else {
         const armAmp = THREE.MathUtils.lerp(0.68, 0.96, runBlend);
-        leftArmPivot.rotation.x += ((-0.06 - stride * armAmp) - leftArmPivot.rotation.x) * damp;
-        rightArmPivot.rotation.x += ((-0.06 + stride * armAmp) - rightArmPivot.rotation.x) * damp;
+        let targetLeftArmX = -0.06 - stride * armAmp;
+        let targetRightArmX = -0.06 + stride * armAmp;
+        let targetLeftElbowX = 0.24 + runBlend * 0.34 * normalizedMove;
+        let targetRightElbowX = 0.24 + runBlend * 0.34 * normalizedMove;
+
+        if (leftThrowTimer > 0) {
+          const p = THREE.MathUtils.clamp(1 - leftThrowTimer / THROW_ANIM_DURATION, 0, 1);
+          const blend = p < 0.24 ? easeInOutCubic(p / 0.24) : p < 0.54 ? 1 : 1 - easeInOutCubic((p - 0.54) / 0.46);
+          const swingX = p < 0.24 ? -0.75 : p < 0.54 ? THREE.MathUtils.lerp(-0.75, 1.55, easeOutCubic((p - 0.24) / 0.30)) : THREE.MathUtils.lerp(1.55, 0.45, easeInOutCubic((p - 0.54) / 0.46));
+          const elbowX = p < 0.24 ? 1.05 : p < 0.54 ? THREE.MathUtils.lerp(1.05, 0.14, easeOutCubic((p - 0.24) / 0.30)) : 0.24;
+          targetLeftArmX = THREE.MathUtils.lerp(targetLeftArmX, swingX, blend);
+          targetLeftElbowX = THREE.MathUtils.lerp(targetLeftElbowX, elbowX, blend);
+        }
+        if (rightThrowTimer > 0) {
+          const p = THREE.MathUtils.clamp(1 - rightThrowTimer / THROW_ANIM_DURATION, 0, 1);
+          const blend = p < 0.24 ? easeInOutCubic(p / 0.24) : p < 0.54 ? 1 : 1 - easeInOutCubic((p - 0.54) / 0.46);
+          const swingX = p < 0.24 ? -0.75 : p < 0.54 ? THREE.MathUtils.lerp(-0.75, 1.55, easeOutCubic((p - 0.24) / 0.30)) : THREE.MathUtils.lerp(1.55, 0.45, easeInOutCubic((p - 0.54) / 0.46));
+          const elbowX = p < 0.24 ? 1.05 : p < 0.54 ? THREE.MathUtils.lerp(1.05, 0.14, easeOutCubic((p - 0.24) / 0.30)) : 0.24;
+          targetRightArmX = THREE.MathUtils.lerp(targetRightArmX, swingX, blend);
+          targetRightElbowX = THREE.MathUtils.lerp(targetRightElbowX, elbowX, blend);
+        }
+
+        leftArmPivot.rotation.x += (targetLeftArmX - leftArmPivot.rotation.x) * damp;
+        rightArmPivot.rotation.x += (targetRightArmX - rightArmPivot.rotation.x) * damp;
         leftArmPivot.rotation.z += (-(0.18 + runBlend * 0.06) - leftArmPivot.rotation.z) * damp;
         rightArmPivot.rotation.z += ((0.18 + runBlend * 0.06) - rightArmPivot.rotation.z) * damp;
-        const elbowFlex = 0.22 + runBlend * 0.34 * normalizedMove;
-        leftElbowPivot.rotation.x += (elbowFlex - leftElbowPivot.rotation.x) * damp;
-        rightElbowPivot.rotation.x += (elbowFlex - rightElbowPivot.rotation.x) * damp;
+        leftElbowPivot.rotation.x += (targetLeftElbowX - leftElbowPivot.rotation.x) * damp;
+        rightElbowPivot.rotation.x += (targetRightElbowX - rightElbowPivot.rotation.x) * damp;
       }
     } else {
       bodyGroup.position.y += (0 - bodyGroup.position.y) * damp;
@@ -1436,7 +1602,7 @@ export function createCharacterRig(
       isPushingOrLifting: carrying,
       squashY: squashY * 0.93,
       squashXZ: squashXZ * 0.93,
-      lookTargetPos,
+      lookTargetPos: aimTargetPos ?? lookTargetPos,
     });
   };
 
@@ -1460,8 +1626,22 @@ export function createCharacterRig(
       syncHeldDuckMeshes();
     },
     triggerThrowAnim: (hand: 'left' | 'right') => {
-      if (hand === 'left') leftThrowTimer = 0.24;
-      else rightThrowTimer = 0.24;
+      if (hand === 'left') leftThrowTimer = THROW_ANIM_DURATION;
+      else rightThrowTimer = THROW_ANIM_DURATION;
+    },
+    setTargetHighlight: (amount: number) => {
+      const clamped = THREE.MathUtils.clamp(amount, 0, 1);
+      if (Math.abs(clamped - currentHighlightWeight) < 0.005) return;
+      currentHighlightWeight = clamped;
+      for (const m of highlightMaterials) {
+        if (clamped > 0.01) {
+          m.emissive.setHex(0xffcb45);
+          m.emissiveIntensity = clamped * 0.22;
+        } else {
+          m.emissive.setHex(0x000000);
+          m.emissiveIntensity = 0;
+        }
+      }
     },
     updateAnimation,
     dispose: () => {

@@ -10,6 +10,7 @@ import { type LegalTab, LegalModal } from './components/LegalModal';
 import { PauseModal } from './components/PauseModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RuinsGameEngine } from './game/RuinsGameEngine';
+import { normalizeFourCharCode } from './game/peerMultiplayer';
 import type { CharacterKind, GamePhase, HudSnapshot, RoomMode } from './game/types';
 import {
   clearAllLocalData,
@@ -36,21 +37,16 @@ function getInitialChar(): CharacterKind {
   return 'boy';
 }
 
-function getInitialRoom(): string {
+function getInitialPeerRoom(): string {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
-    const raw = params.get('room')?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16);
-    if (raw) return raw;
+    return normalizeFourCharCode(params.get('peer') ?? '');
   }
-  return 'ruins';
+  return '';
 }
 
 function getInitialRoomMode(): RoomMode {
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('mode') === 'multiplayer') return 'multiplayer';
-  }
-  return 'ai';
+  return getInitialPeerRoom().length === 4 ? 'multiplayer' : 'ai';
 }
 
 const initialChar = getInitialChar();
@@ -67,7 +63,7 @@ const INITIAL_HUD: HudSnapshot = {
   interactHint: { mode: 'none', label: '' },
   character: initialChar,
   playerName: initialChar === 'girl' ? 'Maya' : 'Leo',
-  roomCode: getInitialRoom(),
+  roomCode: getInitialPeerRoom(),
   roomMode: getInitialRoomMode(),
   playerCount: 1,
   connected: false,
@@ -81,6 +77,11 @@ const INITIAL_HUD: HudSnapshot = {
   opponentIsBot: false,
   winnerName: null,
   ducksInPonds: 8,
+  localScore: 0,
+  opponentScore: 0,
+  peerStatus: 'idle',
+  peerError: null,
+  peerRole: null,
 };
 
 export default function App() {
@@ -169,9 +170,10 @@ export default function App() {
         <TitleOverlay
           hud={hud}
           onSelectCharacter={(character, name) => engineRef.current?.setCharacter(character, name)}
-          onSelectRoomMode={(mode) => engineRef.current?.setRoomMode(mode)}
-          onJoinRoom={(roomCode, name, mode) => engineRef.current?.setRoom(roomCode, name, mode)}
-          onStart={() => engineRef.current?.startGame()}
+          onPlayVsAi={() => engineRef.current?.playVsAi()}
+          onCreatePeerRoom={() => engineRef.current?.createPeerRoom()}
+          onJoinPeerRoom={(code) => engineRef.current?.joinPeerRoom(code)}
+          onCancelPeer={() => engineRef.current?.cancelPeerRoom()}
           onOpenLegal={(tab) => setLegalTab(tab)}
         />
       )}
@@ -195,8 +197,6 @@ export default function App() {
           onRestart={() => engineRef.current?.restartGame()}
           onTitle={() => engineRef.current?.returnToTitle()}
           onSelectCharacter={(character) => engineRef.current?.setCharacter(character)}
-          onSelectRoomMode={(mode) => engineRef.current?.setRoomMode(mode)}
-          onJoinRoom={(roomCode) => engineRef.current?.setRoom(roomCode)}
           onOpenLegal={(tab) => setLegalTab(tab)}
         />
       )}

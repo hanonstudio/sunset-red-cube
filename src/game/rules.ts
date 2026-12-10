@@ -852,7 +852,7 @@ export function deriveInteractHint(
       return {
         mode: 'hands_full',
         label: 'Need Both Hands Free',
-        sublabel: 'Throw your held ducks first (Click or Q) to grab the Red Cube',
+        sublabel: 'Throw your held ducks first (Left-Click) to grab the Red Cube',
       };
     }
     return {
@@ -987,6 +987,33 @@ export function stepDuckProjectile(
   const az = proj.z;
 
   proj.age += dt;
+
+  // Apply smooth mid-air homing/curving toward locked opponent center mass
+  if (proj.targetId && proj.age < 1.35) {
+    const target = actors.find((a) => a.id === proj.targetId && a.id !== proj.ownerId);
+    if (target) {
+      const tx = target.x;
+      const ty = target.y + 0.88;
+      const tz = target.z;
+      const dx = tx - ax;
+      const dz = tz - az;
+      const distXZ = Math.hypot(dx, dz);
+      if (distXZ > 0.25) {
+        const horizSpeed = Math.max(8.5, Math.hypot(proj.vx, proj.vz));
+        const desiredVx = (dx / distXZ) * horizSpeed;
+        const desiredVz = (dz / distXZ) * horizSpeed;
+        const horizSteer = 1 - Math.exp(-5.8 * dt);
+        proj.vx += (desiredVx - proj.vx) * horizSteer;
+        proj.vz += (desiredVz - proj.vz) * horizSteer;
+
+        const estTime = Math.max(0.08, Math.min(1.2, distXZ / horizSpeed));
+        const idealVy = Math.max(-9.0, Math.min(12.0, (ty - ay) / estTime + 0.5 * DUCK_GRAVITY * estTime));
+        const vertSteer = 1 - Math.exp(-3.4 * dt);
+        proj.vy += (idealVy - proj.vy) * vertSteer;
+      }
+    }
+  }
+
   proj.vy -= DUCK_GRAVITY * dt;
   const bx = ax + proj.vx * dt;
   const by = ay + proj.vy * dt;
@@ -1191,6 +1218,82 @@ export function hasCoverBetween(
     }
   }
   return false;
+}
+
+export interface ConeTargetCandidate {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Selects the best visible opponent inside a generous forward cone (~30 deg half-angle)
+ * from the camera's facing direction while respecting ruin/block line-of-sight cover.
+ */
+export function findConeTargetOpponent(
+  playerOrigin: { x: number; y: number; z: number },
+  cameraOrigin: { x: number; y: number; z: number },
+  cameraForward: { x: number; y: number; z: number },
+  candidates: ConeTargetCandidate[],
+  stones: StoneEntity[],
+  colliders: ColliderBox[] = WORLD_COLLIDERS,
+  options: { maxAngleRad?: number; maxRange?: number } = {},
+): ConeTargetCandidate | null {
+  const maxAngleRad = options.maxAngleRad ?? (30 * Math.PI) / 180;
+  const maxRange = options.maxRange ?? 28;
+  const fwdLen = Math.hypot(cameraForward.x, cameraForward.y, cameraForward.z) || 1;
+  const cfx = cameraForward.x / fwdLen;
+  const cfy = cameraForward.y / fwdLen;
+  const cfz = cameraForward.z / fwdLen;
+
+  let best: ConeTargetCandidate | null = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const pDx = c.x - playerOrigin.x;
+    const pDy = c.y - playerOrigin.y;
+    const pDz = c.z - playerOrigin.z;
+    const playerDist = Math.hypot(pDx, pDy, pDz);
+    if (playerDist < 0.4 || playerDist > maxRange) continue;
+
+    // Ignore targets well behind the player character relative to camera facing
+    if (playerDist > 1.6 && pDx * cfx + pDz * cfz <= -0.5) continue;
+
+    const vx = c.x - cameraOrigin.x;
+    const vy = c.y + 0.88 - cameraOrigin.y;
+    const vz = c.z - cameraOrigin.z;
+    const camDist = Math.hypot(vx, vy, vz);
+    if (camDist < 0.2) continue;
+
+    const cosAngle = Math.max(-1, Math.min(1, (vx * cfx + vy * cfy + vz * cfz) / camDist));
+    const angle = Math.acos(cosAngle);
+    if (angle > maxAngleRad) continue;
+
+    if (
+      hasCoverBetween(
+        playerOrigin.x,
+        playerOrigin.y + 1.05,
+        playerOrigin.z,
+        c.x,
+        c.y + 0.95,
+        c.z,
+        stones,
+        colliders,
+      )
+    ) {
+      continue;
+    }
+
+    const score = angle + playerDist * 0.008;
+    if (score < bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+
+  return best;
 }
 
 export function normalizeAngle(rad: number): number {

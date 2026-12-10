@@ -63,6 +63,7 @@ export interface DuckProjectile {
   vy: number;
   vz: number;
   age: number;
+  targetId?: string | null;
 }
 
 export interface RemotePlayerSnapshot {
@@ -103,6 +104,14 @@ export interface InteractHint {
   sublabel?: string;
 }
 
+export type PeerConnectionStatus =
+  | 'idle'
+  | 'creating'
+  | 'waiting'
+  | 'joining'
+  | 'connected'
+  | 'error';
+
 export interface HudSnapshot {
   phase: GamePhase;
   stonesFound: number;
@@ -129,6 +138,11 @@ export interface HudSnapshot {
   opponentIsBot: boolean;
   winnerName: string | null;
   ducksInPonds: number;
+  localScore: number;
+  opponentScore: number;
+  peerStatus: PeerConnectionStatus;
+  peerError: string | null;
+  peerRole: 'host' | 'guest' | null;
 }
 
 export interface PlayerState {
