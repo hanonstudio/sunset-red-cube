@@ -4,10 +4,17 @@ export const WORLD_PLAY_RADIUS = 26;
 export const STONE_SIZE = 0.96;
 
 export const PLAYER_SPAWN = {
-  x: 0,
+  x: -1.1,
   y: 0,
   z: 8.5,
   yaw: 0, // Facing -Z (toward central pond, viaduct arches, and waterfall)
+};
+
+export const TEAMMATE_SPAWN = {
+  x: 1.3,
+  y: 0,
+  z: 8.5,
+  yaw: 0, // Side-by-side next to Player 1 in open courtyard
 };
 
 export const WATERFALL_SOURCE = {

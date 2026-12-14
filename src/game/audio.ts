@@ -497,6 +497,64 @@ export class RuinsAudioEngine {
     osc.stop(now + 0.21);
   }
 
+  public playLobsterEmerge(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    this.playFilteredNoise(now, 0.72, 640, 'lowpass', 0.28);
+    // Bubbling water rise + dramatic evil chord
+    const bubbleFreqs = [190, 275, 360, 480];
+    bubbleFreqs.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.08;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.45, t + 0.11);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.15);
+    });
+  }
+
+  public playGreenWaterShoot(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    this.playFilteredNoise(now, 0.22, 1380, 'bandpass', 0.22);
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(195, now + 0.17);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playGreenWaterHit(isLocalVictim = false): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    this.playFilteredNoise(now, 0.2, 920, 'bandpass', isLocalVictim ? 0.26 : 0.16);
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(isLocalVictim ? 210 : 280, now);
+    osc.frequency.exponentialRampToValueAtTime(isLocalVictim ? 72 : 110, now + 0.16);
+    gain.gain.setValueAtTime(isLocalVictim ? 0.15 : 0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
   private playFilteredNoise(
     when: number,
     duration: number,

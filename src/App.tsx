@@ -11,6 +11,7 @@ import { PauseModal } from './components/PauseModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RuinsGameEngine } from './game/RuinsGameEngine';
 import { normalizeFourCharCode } from './game/peerMultiplayer';
+import { LOBSTER_SPAWN_DELAY } from './game/rules';
 import type { CharacterKind, GamePhase, HudSnapshot, RoomMode } from './game/types';
 import {
   clearAllLocalData,
@@ -62,7 +63,7 @@ const INITIAL_HUD: HudSnapshot = {
   muted: false,
   interactHint: { mode: 'none', label: '' },
   character: initialChar,
-  playerName: initialChar === 'girl' ? 'Maya' : 'Leo',
+  playerName: initialChar === 'girl' ? 'Girl' : 'Boy',
   roomCode: getInitialPeerRoom(),
   roomMode: getInitialRoomMode(),
   playerCount: 1,
@@ -82,6 +83,11 @@ const INITIAL_HUD: HudSnapshot = {
   peerStatus: 'idle',
   peerError: null,
   peerRole: null,
+  lobsterHp: null,
+  lobsterMaxHp: 20,
+  lobsterPhase: null,
+  lobsterSpawnSeconds: LOBSTER_SPAWN_DELAY,
+  lobsterDefeats: 0,
 };
 
 export default function App() {
@@ -169,7 +175,7 @@ export default function App() {
       {phase === 'title' && (
         <TitleOverlay
           hud={hud}
-          onSelectCharacter={(character, name) => engineRef.current?.setCharacter(character, name)}
+          onSelectCharacter={(character) => engineRef.current?.setCharacter(character)}
           onPlayVsAi={() => engineRef.current?.playVsAi()}
           onCreatePeerRoom={() => engineRef.current?.createPeerRoom()}
           onJoinPeerRoom={(code) => engineRef.current?.joinPeerRoom(code)}

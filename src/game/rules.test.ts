@@ -5,16 +5,29 @@ import {
   canPlayerGrabRedCube,
   computePlacementPreview,
   computeStackMetrics,
+  createInitialLobsterBoss,
   findConeTargetOpponent,
   findDuckGrabCandidate,
   findPickupCandidate,
+  GREEN_WATER_SPEED,
   hasCoverBetween,
+  LOBSTER_BASE_SPEED,
+  LOBSTER_BOSS_ID,
+  LOBSTER_ENRAGED_SPEED,
+  LOBSTER_ENRAGE_HP,
+  LOBSTER_HEIGHT,
+  LOBSTER_HIT_RADIUS,
+  LOBSTER_SPAWN_DELAY,
   MAX_HP,
+  MAX_LOBSTER_HP,
+  MOVE_SPEED,
   stepDuckProjectile,
+  stepGreenWaterProjectile,
+  stepLobsterBoss,
   stepPlayerPhysics,
 } from './rules';
-import type { DuckProjectile, PlayerState, StoneEntity } from './types';
-import { createInitialDucks, createInitialStones, PLAYER_SPAWN, STONE_SIZE } from './worldLayout';
+import type { DuckProjectile, GreenWaterProjectile, PlayerState, StoneEntity } from './types';
+import { createInitialDucks, createInitialStones, PLAYER_SPAWN, STONE_SIZE, TEAMMATE_SPAWN } from './worldLayout';
 
 function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
   return {
@@ -55,20 +68,29 @@ function makeStone(id: string, x: number, y: number, z: number): StoneEntity {
   };
 }
 
-test('initial stones spawn cleanly and player spawns unobstructed', () => {
+test('initial stones spawn cleanly and both teammates spawn side by side unobstructed', () => {
   const stones = createInitialStones();
   assert.equal(stones.length, 8);
+  const spawnDist = Math.hypot(TEAMMATE_SPAWN.x - PLAYER_SPAWN.x, TEAMMATE_SPAWN.z - PLAYER_SPAWN.z);
+  assert.ok(spawnDist >= 1.5 && spawnDist <= 3.5, `Expected side-by-side spawn, got dist=${spawnDist}`);
+  assert.equal(PLAYER_SPAWN.z, TEAMMATE_SPAWN.z);
+  assert.equal(PLAYER_SPAWN.yaw, TEAMMATE_SPAWN.yaw);
+
   const player = makePlayer();
+  const teammate = makePlayer({ x: TEAMMATE_SPAWN.x, y: TEAMMATE_SPAWN.y, z: TEAMMATE_SPAWN.z });
   const prevX = player.x;
   const prevZ = player.z;
-  // Stepping with zero input should keep player stable at spawn
+  // Stepping with zero input should keep both teammates stable at spawn
   for (let i = 0; i < 10; i++) {
     stepPlayerPhysics(player, 0, 0, false, false, 0.016, stones);
+    stepPlayerPhysics(teammate, 0, 0, false, false, 0.016, stones);
   }
   assert.equal(player.grounded, true);
+  assert.equal(teammate.grounded, true);
   assert.ok(Math.abs(player.x - prevX) < 0.01);
   assert.ok(Math.abs(player.z - prevZ) < 0.01);
   assert.equal(player.y, 0);
+  assert.equal(teammate.y, 0);
 });
 
 test('boy can stack 2nd stone from ground, must stand on another stone to stack 3rd stone', () => {
@@ -456,3 +478,210 @@ test('homing duck projectile curves mid-air toward locked opponent unless blocke
   assert.equal(impact?.hit, 'player');
   assert.equal(impact?.targetPlayerId, 'p-target');
 });
+
+test('Evil Lobster Kid emerges after 10s, moves everywhere, moves 2x player speed at <=10 HP, warps fast, and appears only once', () => {
+  const lobster = createInitialLobsterBoss();
+  assert.equal(lobster.hp, 20);
+  assert.equal(lobster.maxHp, MAX_LOBSTER_HP);
+  assert.equal(lobster.phase, 'submerged');
+  assert.equal(lobster.timer, LOBSTER_SPAWN_DELAY);
+  assert.ok(LOBSTER_SPAWN_DELAY === 10, 'Expected 10-second delay before monster appears');
+  assert.equal(LOBSTER_ENRAGED_SPEED, MOVE_SPEED * 2, 'Enraged lobster must be twice as fast as player');
+  assert.ok(lobster.y < -1.0, `Expected lobster to start underwater, got y=${lobster.y}`);
+
+  let emerged = false;
+  const shots: Array<{ dirX: number; dirY: number; dirZ: number }> = [];
+  const targets = [
+    { id: 'local', x: 7.5, y: 0, z: 7.5, hp: MAX_HP },
+    { id: 'teammate', x: 9.0, y: 0, z: 6.5, hp: MAX_HP },
+  ];
+
+  // 9.2 seconds -> still submerged underwater
+  for (let i = 0; i < 230; i++) {
+    stepLobsterBoss(lobster, targets, [], 0.04, {
+      onStartEmerge: () => {
+        emerged = true;
+      },
+      onShootGreenWater: (dirX, dirY, dirZ) => {
+        shots.push({ dirX, dirY, dirZ });
+      },
+    });
+  }
+  assert.equal(emerged, false);
+  assert.equal(lobster.phase, 'submerged');
+
+  // Step past 10s + emergence + active pursuit out onto the courtyard
+  for (let i = 0; i < 160; i++) {
+    stepLobsterBoss(lobster, targets, [], 0.04, {
+      onStartEmerge: () => {
+        emerged = true;
+      },
+      onShootGreenWater: (dirX, dirY, dirZ) => {
+        shots.push({ dirX, dirY, dirZ });
+      },
+    });
+  }
+
+  assert.equal(emerged, true, 'Evil Lobster Kid should emerge after 10 seconds');
+  assert.equal(lobster.phase, 'active');
+  assert.ok(shots.length >= 1, 'Active Evil Lobster Kid should shoot green water projectiles at players');
+  assert.ok(
+    lobster.x > 4.0 || lobster.z > 1.5,
+    `Expected Evil Lobster Kid to leave the central pond and roam everywhere (pos=${lobster.x.toFixed(2)}, ${lobster.z.toFixed(2)})`,
+  );
+
+  // Measure enraged speed after losing 10 HP (hp <= 10) -> twice as fast as player (MOVE_SPEED * 2 = 10.8)
+  lobster.hp = LOBSTER_ENRAGE_HP;
+  lobster.warpState = 'none';
+  lobster.warpCooldown = 10.0;
+  lobster.windupTimer = 0;
+  lobster.shootCooldown = 5.0;
+  targets[0].x = -12;
+  targets[0].z = 12;
+  targets[1].x = -11;
+  targets[1].z = 11;
+  for (let i = 0; i < 45; i++) {
+    stepLobsterBoss(lobster, targets, [], 0.02, {
+      onStartEmerge: () => {},
+      onShootGreenWater: () => {},
+    });
+  }
+  const enragedActualSpeed = Math.hypot(lobster.vx, lobster.vz);
+  assert.ok(
+    enragedActualSpeed > MOVE_SPEED * 1.85,
+    `Expected enraged lobster speed ~2x player (${(MOVE_SPEED * 2).toFixed(2)}), got ${enragedActualSpeed.toFixed(2)}`,
+  );
+
+  // Fast warp transition: vanishes at old position and spawns at a distant new position within ~0.5s
+  const startWarpX = lobster.x;
+  const startWarpZ = lobster.z;
+  lobster.warpCooldown = 0.02;
+  lobster.windupTimer = 0;
+  let vanishEvents = 0;
+  let spawnEvents = 0;
+  for (let i = 0; i < 30; i++) {
+    stepLobsterBoss(lobster, targets, [], 0.02, {
+      onStartEmerge: () => {},
+      onShootGreenWater: () => {},
+      onWarpVanish: () => {
+        vanishEvents += 1;
+      },
+      onWarpSpawn: () => {
+        spawnEvents += 1;
+      },
+    });
+  }
+  const warpDist = Math.hypot(lobster.x - startWarpX, lobster.z - startWarpZ);
+  assert.equal(vanishEvents, 1, 'Expected warp vanish event');
+  assert.equal(spawnEvents, 1, 'Expected warp spawn event');
+  assert.equal(lobster.warpState, 'none', 'Expected fast warp transition to finish in <= 0.6s');
+  assert.ok(warpDist >= 6.0, `Expected lobster to spawn in a distant new place, moved ${warpDist.toFixed(2)}m`);
+
+  // Defeating Evil Lobster Kid keeps it defeated permanently (one-time appearance only)
+  lobster.hp = 0;
+  lobster.phase = 'defeated';
+  for (let i = 0; i < 400; i++) {
+    stepLobsterBoss(lobster, targets, [], 0.04, {
+      onStartEmerge: () => {
+        assert.fail('Defeated Evil Lobster Kid must never re-emerge');
+      },
+      onShootGreenWater: () => {
+        assert.fail('Defeated Evil Lobster Kid must not shoot');
+      },
+    });
+  }
+  assert.equal(lobster.phase, 'defeated');
+  assert.equal(lobster.hp, 0);
+});
+
+test('players can hit Evil Lobster Kid with ducks (20 HP) and block green water with Red Cubes or stone buildings', () => {
+  // 1. Duck hits Evil Lobster Kid using boss hitRadius & hitHeight
+  const boss = createInitialLobsterBoss();
+  boss.phase = 'active';
+  boss.y = -0.22;
+  const duckAtBoss: DuckProjectile = {
+    id: 'duck-boss-1',
+    ownerId: 'local',
+    x: boss.x,
+    y: boss.y + 0.95,
+    z: boss.z + 3.2,
+    vx: 0,
+    vy: 0.4,
+    vz: -18,
+    age: 0,
+  };
+  let bossImpact = null;
+  for (let i = 0; i < 30; i++) {
+    const res = stepDuckProjectile(duckAtBoss, 0.02, [], [
+      { id: 'local', x: 0, y: 0, z: 6, yaw: 0, carriedStoneId: null },
+      {
+        id: LOBSTER_BOSS_ID,
+        x: boss.x,
+        y: boss.y,
+        z: boss.z,
+        yaw: boss.yaw,
+        carriedStoneId: null,
+        hitRadius: LOBSTER_HIT_RADIUS,
+        hitHeight: LOBSTER_HEIGHT,
+      },
+    ]);
+    if (res.impact) {
+      bossImpact = res.impact;
+      break;
+    }
+  }
+  assert.equal(bossImpact?.hit, 'player');
+  assert.equal(bossImpact?.targetPlayerId, LOBSTER_BOSS_ID);
+
+  // 2. Green water hits unobstructed player
+  const gwHit: GreenWaterProjectile = {
+    id: 'gw-1',
+    ownerId: LOBSTER_BOSS_ID,
+    x: 0,
+    y: 0.9,
+    z: 0,
+    vx: 0,
+    vy: 0.2,
+    vz: GREEN_WATER_SPEED,
+    age: 0,
+  };
+  let gwPlayerImpact = null;
+  for (let i = 0; i < 35; i++) {
+    const res = stepGreenWaterProjectile(gwHit, 0.02, [], [
+      { id: 'local', x: 0, y: 0, z: 4, yaw: 0, carriedStoneId: null },
+    ]);
+    if (res.impact) {
+      gwPlayerImpact = res.impact;
+      break;
+    }
+  }
+  assert.equal(gwPlayerImpact?.hit, 'player');
+  assert.equal(gwPlayerImpact?.targetPlayerId, 'local');
+
+  // 3. Held Red Cube shield blocks green water shot
+  const shieldCube: StoneEntity = { ...makeStone('gw-shield', 0, 0, 0), carriedBy: 'local' };
+  const gwBlockedByShield: GreenWaterProjectile = {
+    id: 'gw-2',
+    ownerId: LOBSTER_BOSS_ID,
+    x: 0,
+    y: 0.72,
+    z: 0,
+    vx: 0,
+    vy: 0.1,
+    vz: GREEN_WATER_SPEED,
+    age: 0,
+  };
+  let gwShieldImpact = null;
+  for (let i = 0; i < 35; i++) {
+    const res = stepGreenWaterProjectile(gwBlockedByShield, 0.02, [shieldCube], [
+      // Facing -Z (yaw=0) toward incoming +Z shot so shield sits at z ≈ 4 - 0.66 = 3.34
+      { id: 'local', x: 0, y: 0, z: 4, yaw: 0, carriedStoneId: shieldCube.id },
+    ]);
+    if (res.impact) {
+      gwShieldImpact = res.impact;
+      break;
+    }
+  }
+  assert.equal(gwShieldImpact?.hit, 'stone');
+});
+

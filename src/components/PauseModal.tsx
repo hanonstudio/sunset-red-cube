@@ -32,14 +32,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         </h2>
         <p className="mt-1.5 text-sm text-center text-[#52647a]">
           {hud.roomMode === 'multiplayer'
-            ? `Room ${hud.roomCode} · Score ${hud.localScore} - ${hud.opponentScore}`
-            : `vs. AI Bot · Score ${hud.localScore} - ${hud.opponentScore}`}
+            ? `Room ${hud.roomCode} · Wins ${hud.localScore} - ${hud.opponentScore}`
+            : `Co-op with AI · Wins ${hud.localScore} - ${hud.opponentScore}`}
         </p>
 
         <div className="mt-5 grid grid-cols-2 gap-3">
           <div className="rounded-xl border border-[#cbb899] bg-[#efe3cb] p-3 text-center">
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#56677d]">
-              Your HP
+              {hud.playerName} HP
             </div>
             <div className="mt-0.5 text-2xl font-bold tabular-nums text-[#b8372b]">
               {hud.hp} / {hud.maxHp}
@@ -69,7 +69,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 : 'border-[#cbb899] bg-[#efe3cb] text-[#52647a] hover:bg-[#e7d6b5]'
             }`}
           >
-            Duck Cap Boy
+            Boy
           </button>
           <button
             type="button"
@@ -83,7 +83,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 : 'border-[#cbb899] bg-[#efe3cb] text-[#52647a] hover:bg-[#e7d6b5]'
             }`}
           >
-            Bucket Hat Girl
+            Girl
           </button>
         </div>
 

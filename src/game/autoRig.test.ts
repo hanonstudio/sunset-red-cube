@@ -154,3 +154,78 @@ test('skirt region binds smoothly to Hips and thighs without touching arms or he
   assert.equal(header.readUInt32LE(4), 2);
 });
 
+test('createLobsterSkeleton builds 24-bone hierarchy with articulated tail and valid lobster_kid.glb', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    autoRigLobsterGeometryToSkeleton,
+    buildLobsterAnimationClips,
+    computeLobsterBoneWeights,
+    createLobsterSkeleton,
+    LOBSTER_BONE_SPECS,
+  } = await import('./autoRig');
+
+  const skelBuild = createLobsterSkeleton();
+  assert.equal(skelBuild.bones.length, 24);
+  assert.equal(skelBuild.rootBone.name, 'Hips');
+  assert.equal(skelBuild.skeleton.boneInverses.length, 24);
+
+  for (const spec of LOBSTER_BONE_SPECS) {
+    const bone = skelBuild.boneMap.get(spec.name);
+    assert.ok(bone, `Missing lobster bone ${spec.name}`);
+    if (spec.parent) {
+      assert.equal(bone.parent?.name, spec.parent);
+    }
+  }
+
+  // Tail geometry should bind exclusively to tail / hips bones
+  const tailGeo = new THREE.BoxGeometry(0.16, 0.16, 0.4);
+  tailGeo.translate(0, 0.42, -0.35);
+  const { skinIndices, skinWeights } = computeLobsterBoneWeights(
+    tailGeo.getAttribute('position'),
+    skelBuild.boneIndexMap,
+    'tail',
+  );
+  const allowedTailBones = new Set([
+    skelBuild.boneIndexMap.get('Hips')!,
+    skelBuild.boneIndexMap.get('TailBase')!,
+    skelBuild.boneIndexMap.get('TailMid')!,
+    skelBuild.boneIndexMap.get('TailTip')!,
+  ]);
+  const vertCount = tailGeo.getAttribute('position').count;
+  for (let v = 0; v < vertCount; v++) {
+    let sum = 0;
+    for (let k = 0; k < 4; k++) {
+      const idx = skinIndices[v * 4 + k];
+      const w = skinWeights[v * 4 + k];
+      sum += w;
+      if (w > 0.001) {
+        assert.ok(allowedTailBones.has(idx), `Tail vertex bound to unexpected bone index ${idx}`);
+      }
+    }
+    assert.ok(Math.abs(sum - 1.0) < 1e-4, `Tail weights must sum to 1.0, got ${sum}`);
+  }
+
+  const skinnedTail = autoRigLobsterGeometryToSkeleton(
+    tailGeo,
+    new THREE.MeshStandardMaterial(),
+    skelBuild,
+    'tail',
+    'TailTest',
+  );
+  assert.equal(skinnedTail.isSkinnedMesh, true);
+
+  const clips = buildLobsterAnimationClips();
+  assert.deepEqual(
+    clips.map((c) => c.name),
+    ['Idle', 'Walk', 'Run', 'Jump', 'Carry'],
+  );
+
+  const lobsterGlbPath = path.resolve(process.cwd(), 'public/assets/models/lobster_kid.glb');
+  assert.equal(fs.existsSync(lobsterGlbPath), true, 'lobster_kid.glb should exist in public/assets/models');
+  const header = fs.readFileSync(lobsterGlbPath).subarray(0, 12);
+  assert.equal(header.toString('utf8', 0, 4), 'glTF');
+  assert.equal(header.readUInt32LE(4), 2);
+});
+
+

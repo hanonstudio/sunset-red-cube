@@ -178,8 +178,12 @@ export class DuckYellowTrailEffect {
   private readonly history: THREE.Vector3[] = [];
   private readonly posAttr: THREE.BufferAttribute;
   private readonly colorAttr: THREE.BufferAttribute;
+  private readonly headCol: THREE.Color;
+  private readonly tailCol: THREE.Color;
 
-  constructor() {
+  constructor(colors?: { headHex?: number; tailHex?: number }) {
+    this.headCol = new THREE.Color(colors?.headHex ?? 0xfff49a);
+    this.tailCol = new THREE.Color(colors?.tailHex ?? 0xf7aa16);
     this.geometry = new THREE.BufferGeometry();
     const vertCount = this.maxPoints * 2;
     this.posAttr = new THREE.BufferAttribute(new Float32Array(vertCount * 3), 3);
@@ -231,8 +235,6 @@ export class DuckYellowTrailEffect {
     const tangent = new THREE.Vector3();
     const toCam = new THREE.Vector3();
     const side = new THREE.Vector3();
-    const headCol = new THREE.Color(0xfff49a);
-    const tailCol = new THREE.Color(0xf7aa16);
     const c = new THREE.Color();
 
     for (let i = 0; i < this.maxPoints; i++) {
@@ -256,7 +258,7 @@ export class DuckYellowTrailEffect {
       this.posAttr.setXYZ(i * 2, curr.x + side.x * halfWidth, curr.y + side.y * halfWidth, curr.z + side.z * halfWidth);
       this.posAttr.setXYZ(i * 2 + 1, curr.x - side.x * halfWidth, curr.y - side.y * halfWidth, curr.z - side.z * halfWidth);
 
-      c.lerpColors(tailCol, headCol, t).multiplyScalar(t * 0.95);
+      c.lerpColors(this.tailCol, this.headCol, t).multiplyScalar(t * 0.95);
       this.colorAttr.setXYZ(i * 2, c.r, c.g, c.b);
       this.colorAttr.setXYZ(i * 2 + 1, c.r, c.g, c.b);
     }

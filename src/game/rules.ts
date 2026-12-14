@@ -2,7 +2,9 @@ import type {
   ColliderBox,
   DuckEntity,
   DuckProjectile,
+  GreenWaterProjectile,
   InteractHint,
+  LobsterBossState,
   PlacementPreview,
   PlayerState,
   PondZone,
@@ -11,7 +13,28 @@ import type {
 } from './types.ts';
 import { POND_ZONES, STONE_SIZE, WORLD_COLLIDERS, WORLD_PLAY_RADIUS } from './worldLayout.ts';
 
+export const PLAYER_RADIUS = 0.34;
+export const PLAYER_HEIGHT = 1.42;
+export const MOVE_SPEED = 5.4;
+export const CARRY_MOVE_SPEED = 4.35;
+
 export const MAX_HP = 10;
+export const MAX_LOBSTER_HP = 20;
+export const LOBSTER_BOSS_ID = 'evil-lobster';
+export const LOBSTER_SPAWN_DELAY = 10.0;
+export const LOBSTER_ENRAGE_HP = 10;
+export const LOBSTER_BASE_SPEED = 2.25;
+export const LOBSTER_ENRAGED_SPEED = MOVE_SPEED * 2;
+export const LOBSTER_HEIGHT = 1.56;
+export const LOBSTER_HIT_RADIUS = 0.60;
+export const LOBSTER_WARP_COOLDOWN_NORMAL = 5.8;
+export const LOBSTER_WARP_COOLDOWN_ENRAGED = 3.0;
+export const LOBSTER_WARP_VANISH_DURATION = 0.20;
+export const LOBSTER_WARP_SPAWN_DURATION = 0.24;
+export const GREEN_WATER_SPEED = 14.5;
+export const GREEN_WATER_GRAVITY = 7.2;
+export const GREEN_WATER_RADIUS = 0.24;
+
 export const MAX_DUCKS_PER_HAND = 2;
 export const DUCK_GRAB_RANGE = 2.75;
 export const DUCK_GRAVITY = 15.5;
@@ -19,11 +42,6 @@ export const DUCK_THROW_SPEED = 17.5;
 export const DUCK_THROW_UP = 5.4;
 export const DUCK_HIT_RADIUS = 0.44;
 export const DUCK_PROJ_RADIUS = 0.16;
-
-export const PLAYER_RADIUS = 0.34;
-export const PLAYER_HEIGHT = 1.42;
-export const MOVE_SPEED = 5.4;
-export const CARRY_MOVE_SPEED = 4.35;
 export const GRAVITY = 21.0;
 export const JUMP_SPEED = 8.8;
 export const COYOTE_TIME = 0.11;
@@ -533,8 +551,9 @@ export function stepPlayerPhysics(
   stones: StoneEntity[],
   colliders: ColliderBox[] = WORLD_COLLIDERS,
   ponds: PondZone[] = POND_ZONES,
+  moveSpeedOverride?: number,
 ): { landed: boolean; jumped: boolean; impactSpeed: number } {
-  const speed = player.carriedStoneId ? CARRY_MOVE_SPEED : MOVE_SPEED;
+  const speed = moveSpeedOverride ?? (player.carriedStoneId ? CARRY_MOVE_SPEED : MOVE_SPEED);
 
   // Normalize movement vector
   const mag = Math.hypot(inputMoveX, inputMoveZ);
@@ -872,6 +891,8 @@ export interface DuckProjectileActor {
   z: number;
   yaw: number;
   carriedStoneId: string | null;
+  hitRadius?: number;
+  hitHeight?: number;
 }
 
 export interface DuckProjectileStepResult {
@@ -1107,10 +1128,12 @@ export function stepDuckProjectile(
     }
   }
 
-  // 3. Target player hitboxes (excluding thrower)
+  // 3. Target player / boss hitboxes (excluding thrower)
   for (let i = 0; i < actors.length; i++) {
     const actor = actors[i];
     if (actor.id === proj.ownerId) continue;
+    const hitRadius = actor.hitRadius ?? DUCK_HIT_RADIUS;
+    const hitHeight = actor.hitHeight ?? PLAYER_HEIGHT;
     const t = segmentIntersectsAABB(
       ax,
       ay,
@@ -1118,18 +1141,18 @@ export function stepDuckProjectile(
       bx,
       by,
       bz,
-      actor.x - DUCK_HIT_RADIUS,
-      actor.x + DUCK_HIT_RADIUS,
+      actor.x - hitRadius,
+      actor.x + hitRadius,
       actor.y,
-      actor.y + PLAYER_HEIGHT,
-      actor.z - DUCK_HIT_RADIUS,
-      actor.z + DUCK_HIT_RADIUS,
+      actor.y + hitHeight,
+      actor.z - hitRadius,
+      actor.z + hitRadius,
       DUCK_PROJ_RADIUS * 0.5,
     );
     if (t !== null && t < bestT) {
       const hx = ax + (bx - ax) * t;
       const hz = az + (bz - az) * t;
-      if (Math.hypot(hx - actor.x, hz - actor.z) <= DUCK_HIT_RADIUS + DUCK_PROJ_RADIUS) {
+      if (Math.hypot(hx - actor.x, hz - actor.z) <= hitRadius + DUCK_PROJ_RADIUS) {
         bestT = t;
         bestImpact = {
           hit: 'player',
@@ -1302,3 +1325,689 @@ export function normalizeAngle(rad: number): number {
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
+
+// ---------------------------------------------------------------------------
+// Evil Lobster Kid Boss & Green Water Projectile Mechanics
+// ---------------------------------------------------------------------------
+const LOBSTER_POND_CENTER_X = -0.4;
+const LOBSTER_POND_CENTER_Z = -2.3;
+const LOBSTER_POND_FLOOR_Y = -0.22;
+const LOBSTER_SUBMERGED_Y = -1.78;
+const LOBSTER_EMERGE_DURATION = 1.25;
+const LOBSTER_STEER_OFFSETS = [0, 0.48, -0.48, 0.96, -0.96, 1.5, -1.5, 2.2, -2.2];
+const LOBSTER_WARP_ANCHORS: ReadonlyArray<{ x: number; z: number }> = [
+  { x: -0.4, z: -2.3 }, // Central pond
+  { x: -8.8, z: -7.2 }, // Waterfall plunge pool
+  { x: 0.2, z: -9.8 }, // North overlook plinth
+  { x: 7.2, z: 5.2 }, // East courtyard
+  { x: -7.4, z: 7.6 }, // West courtyard
+  { x: 0.0, z: 12.2 }, // South archway courtyard
+  { x: 8.5, z: -8.5 }, // Northeast lawn
+  { x: 14.8, z: 0.2 }, // East stone terrace
+  { x: -4.8, z: -12.8 }, // Northwest rim
+  { x: -9.5, z: 2.8 }, // Southwest colonnade yard
+];
+
+export function createInitialLobsterBoss(): LobsterBossState {
+  return {
+    id: LOBSTER_BOSS_ID,
+    name: 'Evil Lobster Kid',
+    x: LOBSTER_POND_CENTER_X,
+    y: LOBSTER_SUBMERGED_Y,
+    z: LOBSTER_POND_CENTER_Z,
+    yaw: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    hp: MAX_LOBSTER_HP,
+    maxHp: MAX_LOBSTER_HP,
+    phase: 'submerged',
+    timer: LOBSTER_SPAWN_DELAY,
+    shootCooldown: 1.1,
+    windupTimer: 0,
+    walkDistance: 0,
+    grounded: false,
+    targetPlayerId: null,
+    patrolAngle: 0,
+    warpState: 'none',
+    warpTimer: 0,
+    warpCooldown: LOBSTER_WARP_COOLDOWN_NORMAL,
+    warpTargetX: LOBSTER_POND_CENTER_X,
+    warpTargetY: LOBSTER_POND_FLOOR_Y,
+    warpTargetZ: LOBSTER_POND_CENTER_Z,
+    warpOriginY: LOBSTER_POND_FLOOR_Y,
+  };
+}
+
+export interface LobsterTargetCandidate {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+}
+
+export interface LobsterStepCallbacks {
+  onStartEmerge: () => void;
+  onShootGreenWater: (dirX: number, dirY: number, dirZ: number) => void;
+  onRespawnFromWater?: () => void;
+  onWarpVanish?: (x: number, y: number, z: number) => void;
+  onWarpSpawn?: (x: number, y: number, z: number) => void;
+}
+
+export function chooseLobsterWarpSpot(
+  lobster: LobsterBossState,
+  targets: LobsterTargetCandidate[],
+  stones: StoneEntity[],
+  colliders: ColliderBox[] = WORLD_COLLIDERS,
+  ponds: PondZone[] = POND_ZONES,
+): { x: number; y: number; z: number } {
+  const living = targets.filter((t) => t.hp > 0);
+  const scored: Array<{ x: number; y: number; z: number; score: number }> = [];
+
+  for (const anchor of LOBSTER_WARP_ANCHORS) {
+    const distFromCurrent = Math.hypot(anchor.x - lobster.x, anchor.z - lobster.z);
+    if (distFromCurrent < 6.2) continue;
+
+    const floor = getEnvironmentFloorAt(anchor.x, anchor.z, 3.0, colliders, ponds);
+    const probe: PlayerState = {
+      x: anchor.x,
+      y: floor.y,
+      z: anchor.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      grounded: true,
+      coyoteTimer: 0,
+      jumpBufferTimer: 0,
+      carriedStoneId: null,
+      standingOnStoneId: null,
+      walkDistance: 0,
+      surface: floor.surface,
+      squashY: 1,
+      squashXZ: 1,
+      hp: lobster.hp,
+      leftHandDucks: 0,
+      rightHandDucks: 0,
+    };
+    resolveHorizontalCollisions(probe, colliders, stones);
+    if (Math.hypot(probe.x - anchor.x, probe.z - anchor.z) > 0.25) continue;
+
+    let minTargetDist = Infinity;
+    for (const t of living) {
+      const d = Math.hypot(anchor.x - t.x, anchor.z - t.z);
+      if (d < minTargetDist) minTargetDist = d;
+    }
+    if (minTargetDist < 3.8) continue;
+
+    // Favor mid-range tactical spots (7..14m from players) that aren't right beside current spot
+    const idealDistScore =
+      living.length > 0 ? -Math.abs(minTargetDist - 9.5) * 0.45 : distFromCurrent * 0.2;
+    const score = idealDistScore + Math.min(distFromCurrent, 16) * 0.22;
+    scored.push({ x: anchor.x, y: floor.y, z: anchor.z, score });
+  }
+
+  if (scored.length > 0) {
+    scored.sort((a, b) => b.score - a.score);
+    const pool = scored.slice(0, Math.min(4, scored.length));
+    const idx = Math.floor(Math.random() * pool.length);
+    const pick = pool[idx];
+    return { x: pick.x, y: pick.y, z: pick.z };
+  }
+
+  const fallbackFloor = getEnvironmentFloorAt(
+    LOBSTER_POND_CENTER_X,
+    LOBSTER_POND_CENTER_Z,
+    2.0,
+    colliders,
+    ponds,
+  );
+  return { x: LOBSTER_POND_CENTER_X, y: fallbackFloor.y, z: LOBSTER_POND_CENTER_Z };
+}
+
+function chooseLobsterArenaSteer(
+  lobster: LobsterBossState,
+  desiredX: number,
+  desiredZ: number,
+  stones: StoneEntity[],
+  colliders: ColliderBox[],
+): { x: number; z: number; blockedAhead: boolean } {
+  const mag = Math.hypot(desiredX, desiredZ);
+  if (mag < 0.01) return { x: 0, z: 0, blockedAhead: false };
+  const baseX = desiredX / mag;
+  const baseZ = desiredZ / mag;
+  const probeY = Math.max(0.25, lobster.y + 0.65);
+
+  let bestScore = -Infinity;
+  let bestX = baseX;
+  let bestZ = baseZ;
+  let centerBlocked = false;
+
+  for (let i = 0; i < LOBSTER_STEER_OFFSETS.length; i++) {
+    const angle = LOBSTER_STEER_OFFSETS[i];
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const cx = baseX * cosA - baseZ * sinA;
+    const cz = baseX * sinA + baseZ * cosA;
+
+    const nearBlocked = hasCoverBetween(
+      lobster.x,
+      probeY,
+      lobster.z,
+      lobster.x + cx * 1.4,
+      probeY,
+      lobster.z + cz * 1.4,
+      stones,
+      colliders,
+    );
+    if (i === 0) centerBlocked = nearBlocked;
+    const farBlocked =
+      nearBlocked ||
+      hasCoverBetween(
+        lobster.x,
+        probeY,
+        lobster.z,
+        lobster.x + cx * 2.7,
+        probeY,
+        lobster.z + cz * 2.7,
+        stones,
+        colliders,
+      );
+
+    const projR = Math.hypot(lobster.x + cx * 2.2, lobster.z + cz * 2.2);
+    const outOfArena = projR > WORLD_PLAY_RADIUS - 2.2 ? 1 : 0;
+
+    let score = (cx * baseX + cz * baseZ) * 2.0;
+    if (nearBlocked) score -= 5.2;
+    else if (farBlocked) score -= 1.8;
+    if (outOfArena) score -= 4.0;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestX = cx;
+      bestZ = cz;
+    }
+  }
+
+  return { x: bestX, z: bestZ, blockedAhead: centerBlocked };
+}
+
+export function stepLobsterBoss(
+  lobster: LobsterBossState,
+  targets: LobsterTargetCandidate[],
+  stones: StoneEntity[],
+  dt: number,
+  callbacks: LobsterStepCallbacks,
+  colliders: ColliderBox[] = WORLD_COLLIDERS,
+  ponds: PondZone[] = POND_ZONES,
+): void {
+  const safeDt = Math.min(0.05, Math.max(0.001, dt));
+  const enraged = lobster.hp <= LOBSTER_ENRAGE_HP;
+
+  const livingTargets = targets.filter((t) => t.hp > 0);
+  let chosenTarget: LobsterTargetCandidate | null = null;
+  let bestScore = Infinity;
+  for (const t of livingTargets) {
+    const d = Math.hypot(t.x - lobster.x, t.z - lobster.z);
+    const blocked = hasCoverBetween(
+      lobster.x,
+      Math.max(0.45, lobster.y + 1.05),
+      lobster.z,
+      t.x,
+      t.y + 0.9,
+      t.z,
+      stones,
+      colliders,
+    );
+    const score = d + (blocked ? 7.5 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      chosenTarget = t;
+    }
+  }
+  lobster.targetPlayerId = chosenTarget ? chosenTarget.id : null;
+
+  if (lobster.phase === 'submerged') {
+    lobster.vx = 0;
+    lobster.vy = 0;
+    lobster.vz = 0;
+    lobster.y = LOBSTER_SUBMERGED_Y;
+    lobster.grounded = false;
+    lobster.timer -= safeDt;
+    if (lobster.timer <= 0) {
+      lobster.phase = 'emerging';
+      lobster.timer = LOBSTER_EMERGE_DURATION;
+      callbacks.onStartEmerge();
+    }
+    return;
+  }
+
+  if (lobster.phase === 'emerging') {
+    lobster.timer = Math.max(0, lobster.timer - safeDt);
+    const progress = 1 - lobster.timer / LOBSTER_EMERGE_DURATION;
+    const eased = 1 - Math.pow(1 - progress, 3);
+    lobster.y = LOBSTER_SUBMERGED_Y + (LOBSTER_POND_FLOOR_Y - LOBSTER_SUBMERGED_Y) * eased;
+    lobster.vx = 0;
+    lobster.vz = 0;
+    lobster.grounded = progress >= 0.99;
+
+    if (chosenTarget) {
+      const dx = chosenTarget.x - lobster.x;
+      const dz = chosenTarget.z - lobster.z;
+      const desiredYaw = Math.atan2(-dx, -dz);
+      const diff = normalizeAngle(desiredYaw - lobster.yaw);
+      lobster.yaw = normalizeAngle(lobster.yaw + diff * (1 - Math.exp(-8 * safeDt)));
+    }
+
+    if (lobster.timer <= 0) {
+      lobster.phase = 'active';
+      lobster.y = LOBSTER_POND_FLOOR_Y;
+      lobster.grounded = true;
+      lobster.shootCooldown = 0.75;
+      lobster.windupTimer = 0;
+      lobster.warpState = 'none';
+      lobster.warpTimer = 0;
+      lobster.warpCooldown = enraged ? LOBSTER_WARP_COOLDOWN_ENRAGED : LOBSTER_WARP_COOLDOWN_NORMAL;
+    }
+    return;
+  }
+
+  // Appears only once per level: when defeated, sink and stay defeated forever (no respawn)
+  if (lobster.phase === 'defeated') {
+    lobster.vx = 0;
+    lobster.vy = 0;
+    lobster.vz = 0;
+    lobster.grounded = false;
+    lobster.windupTimer = 0;
+    lobster.warpState = 'none';
+    lobster.warpTimer = 0;
+    lobster.y += (LOBSTER_SUBMERGED_Y - lobster.y) * (1 - Math.exp(-3.8 * safeDt));
+    return;
+  }
+
+  // Fast warp transition: vanish at current spot and re-spawn rapidly at a new arena spot
+  const warpState = lobster.warpState ?? 'none';
+  if (warpState === 'vanishing') {
+    const dur = enraged ? 0.16 : LOBSTER_WARP_VANISH_DURATION;
+    lobster.warpTimer = Math.max(0, (lobster.warpTimer ?? dur) - safeDt);
+    const p = Math.min(1, Math.max(0, 1 - lobster.warpTimer / dur));
+    lobster.vx = 0;
+    lobster.vy = 0;
+    lobster.vz = 0;
+    lobster.windupTimer = 0;
+    lobster.grounded = false;
+    lobster.y = (lobster.warpOriginY ?? 0) - 1.45 * p * p;
+
+    if (lobster.warpTimer <= 0) {
+      const targetX = lobster.warpTargetX ?? LOBSTER_POND_CENTER_X;
+      const targetY = lobster.warpTargetY ?? LOBSTER_POND_FLOOR_Y;
+      const targetZ = lobster.warpTargetZ ?? LOBSTER_POND_CENTER_Z;
+      lobster.x = targetX;
+      lobster.z = targetZ;
+      lobster.y = targetY - 1.2;
+      if (chosenTarget) {
+        const dx = chosenTarget.x - lobster.x;
+        const dz = chosenTarget.z - lobster.z;
+        lobster.yaw = Math.atan2(-dx, -dz);
+      }
+      lobster.warpState = 'spawning';
+      lobster.warpTimer = enraged ? 0.18 : LOBSTER_WARP_SPAWN_DURATION;
+      callbacks.onWarpSpawn?.(lobster.x, targetY, lobster.z);
+    }
+    return;
+  }
+
+  if (warpState === 'spawning') {
+    const dur = enraged ? 0.18 : LOBSTER_WARP_SPAWN_DURATION;
+    lobster.warpTimer = Math.max(0, (lobster.warpTimer ?? dur) - safeDt);
+    const p = Math.min(1, Math.max(0, 1 - lobster.warpTimer / dur));
+    const eased = 1 - Math.pow(1 - p, 3);
+    const targetY = lobster.warpTargetY ?? LOBSTER_POND_FLOOR_Y;
+    lobster.vx = 0;
+    lobster.vy = 0;
+    lobster.vz = 0;
+    lobster.y = targetY - 1.2 * (1 - eased);
+    lobster.grounded = p >= 0.99;
+
+    if (chosenTarget) {
+      const dx = chosenTarget.x - lobster.x;
+      const dz = chosenTarget.z - lobster.z;
+      const desiredYaw = Math.atan2(-dx, -dz);
+      const diff = normalizeAngle(desiredYaw - lobster.yaw);
+      lobster.yaw = normalizeAngle(lobster.yaw + diff * (1 - Math.exp(-16 * safeDt)));
+    }
+
+    if (lobster.warpTimer <= 0) {
+      lobster.y = targetY;
+      lobster.grounded = true;
+      lobster.warpState = 'none';
+      lobster.warpTimer = 0;
+      lobster.warpCooldown = enraged ? LOBSTER_WARP_COOLDOWN_ENRAGED : LOBSTER_WARP_COOLDOWN_NORMAL;
+      lobster.shootCooldown = Math.min(lobster.shootCooldown, enraged ? 0.35 : 0.65);
+    }
+    return;
+  }
+
+  // Active phase: roam freely anywhere in the ruins arena, pursue/strafe players & shoot green water!
+  lobster.patrolAngle += safeDt * (enraged ? 1.35 : 0.62);
+  let rawGoalDirX = Math.cos(lobster.patrolAngle);
+  let rawGoalDirZ = Math.sin(lobster.patrolAngle * 1.25);
+
+  if (chosenTarget) {
+    const dx = chosenTarget.x - lobster.x;
+    const dz = chosenTarget.z - lobster.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const toTargetX = dx / dist;
+    const toTargetZ = dz / dist;
+    const strafeSign = Math.sin(lobster.patrolAngle * 0.55) >= 0 ? 1 : -1;
+    const perpX = -toTargetZ * strafeSign;
+    const perpZ = toTargetX * strafeSign;
+
+    const preferredMin = enraged ? 4.2 : 5.4;
+    const preferredMax = enraged ? 8.2 : 10.5;
+    if (dist > preferredMax) {
+      rawGoalDirX = toTargetX * 0.86 + perpX * 0.36;
+      rawGoalDirZ = toTargetZ * 0.86 + perpZ * 0.36;
+    } else if (dist < preferredMin) {
+      rawGoalDirX = -toTargetX * 0.55 + perpX * 0.84;
+      rawGoalDirZ = -toTargetZ * 0.55 + perpZ * 0.84;
+    } else {
+      rawGoalDirX = perpX * 0.88 + toTargetX * 0.25;
+      rawGoalDirZ = perpZ * 0.88 + toTargetZ * 0.25;
+    }
+  } else {
+    // Roam smoothly across courtyard & terraces when no living target
+    const roamGoalX = Math.cos(lobster.patrolAngle) * 9.5;
+    const roamGoalZ = Math.sin(lobster.patrolAngle * 0.75) * 9.5;
+    rawGoalDirX = roamGoalX - lobster.x;
+    rawGoalDirZ = roamGoalZ - lobster.z;
+  }
+
+  const steered = chooseLobsterArenaSteer(lobster, rawGoalDirX, rawGoalDirZ, stones, colliders);
+  const baseSpeed = enraged ? LOBSTER_ENRAGED_SPEED : LOBSTER_BASE_SPEED;
+  const moveSpeed = lobster.windupTimer > 0 ? (enraged ? 4.8 : 0.75) : baseSpeed;
+
+  const prevX = lobster.x;
+  const prevZ = lobster.z;
+  const shouldHop =
+    lobster.grounded &&
+    steered.blockedAhead &&
+    Math.hypot(lobster.vx, lobster.vz) < 0.45 &&
+    Math.hypot(steered.x, steered.z) > 0.25;
+
+  const simActor: PlayerState = {
+    x: lobster.x,
+    y: lobster.y,
+    z: lobster.z,
+    vx: lobster.vx,
+    vy: lobster.vy,
+    vz: lobster.vz,
+    yaw: lobster.yaw,
+    grounded: lobster.grounded,
+    coyoteTimer: lobster.grounded ? 0.1 : 0,
+    jumpBufferTimer: 0,
+    carriedStoneId: null,
+    standingOnStoneId: null,
+    walkDistance: lobster.walkDistance,
+    surface: 'stone',
+    squashY: 1,
+    squashXZ: 1,
+    hp: lobster.hp,
+    leftHandDucks: 0,
+    rightHandDucks: 0,
+  };
+
+  stepPlayerPhysics(
+    simActor,
+    steered.x,
+    steered.z,
+    shouldHop,
+    shouldHop,
+    safeDt,
+    stones,
+    colliders,
+    ponds,
+    moveSpeed,
+  );
+
+  lobster.x = simActor.x;
+  lobster.y = simActor.y;
+  lobster.z = simActor.z;
+  lobster.vx = simActor.vx;
+  lobster.vy = simActor.vy;
+  lobster.vz = simActor.vz;
+  lobster.grounded = simActor.grounded;
+  lobster.walkDistance += Math.hypot(lobster.x - prevX, lobster.z - prevZ);
+  if (!chosenTarget) {
+    lobster.yaw = simActor.yaw;
+  }
+
+  // Trigger fast warp-spawn relocation when cooldown expires (or sooner if stuck against cover)
+  const stuckWarpAccel =
+    steered.blockedAhead && Math.hypot(lobster.vx, lobster.vz) < 0.35 ? 2.5 : 1.0;
+  const baseCooldown = enraged ? LOBSTER_WARP_COOLDOWN_ENRAGED : LOBSTER_WARP_COOLDOWN_NORMAL;
+  lobster.warpCooldown = Math.min(
+    lobster.warpCooldown ?? baseCooldown,
+    baseCooldown,
+  ) - safeDt * stuckWarpAccel;
+
+  if (lobster.warpCooldown <= 0 && lobster.windupTimer <= 0) {
+    const dest = chooseLobsterWarpSpot(lobster, targets, stones, colliders, ponds);
+    lobster.warpState = 'vanishing';
+    lobster.warpTimer = enraged ? 0.16 : LOBSTER_WARP_VANISH_DURATION;
+    lobster.warpOriginY = lobster.y;
+    lobster.warpTargetX = dest.x;
+    lobster.warpTargetY = dest.y;
+    lobster.warpTargetZ = dest.z;
+    callbacks.onWarpVanish?.(lobster.x, lobster.y, lobster.z);
+    return;
+  }
+
+  if (chosenTarget) {
+    const dx = chosenTarget.x - lobster.x;
+    const dz = chosenTarget.z - lobster.z;
+    const desiredYaw = Math.atan2(-dx, -dz);
+    const diff = normalizeAngle(desiredYaw - lobster.yaw);
+    const turnRate = enraged ? 16.0 : 9.0;
+    lobster.yaw = normalizeAngle(lobster.yaw + diff * (1 - Math.exp(-turnRate * safeDt)));
+
+    if (lobster.windupTimer > 0) {
+      lobster.windupTimer = Math.max(0, lobster.windupTimer - safeDt);
+      if (lobster.windupTimer === 0) {
+        const startY = lobster.y + 1.08;
+        const distXZ = Math.max(0.6, Math.hypot(dx, dz));
+        const flightTime = Math.min(1.35, distXZ / GREEN_WATER_SPEED);
+        const dy = chosenTarget.y + 0.85 - startY;
+        const neededVy = dy / Math.max(0.15, flightTime) + 0.5 * GREEN_WATER_GRAVITY * flightTime;
+        const rawX = dx / distXZ;
+        const rawZ = dz / distXZ;
+        const rawY = Math.max(-0.25, Math.min(0.68, neededVy / GREEN_WATER_SPEED));
+        const norm = Math.hypot(rawX, rawY, rawZ) || 1;
+        callbacks.onShootGreenWater(rawX / norm, rawY / norm, rawZ / norm);
+        lobster.shootCooldown = enraged
+          ? 0.95 + Math.random() * 0.4
+          : 1.95 + Math.random() * 0.65;
+      }
+    } else {
+      lobster.shootCooldown = Math.max(0, lobster.shootCooldown - safeDt);
+      if (lobster.shootCooldown <= 0 && Math.abs(diff) < 0.48) {
+        lobster.windupTimer = enraged ? 0.22 : 0.36;
+      }
+    }
+  } else {
+    lobster.windupTimer = 0;
+  }
+}
+
+export function stepGreenWaterProjectile(
+  proj: GreenWaterProjectile,
+  dt: number,
+  stones: StoneEntity[],
+  actors: DuckProjectileActor[],
+  colliders: ColliderBox[] = WORLD_COLLIDERS,
+  ponds: PondZone[] = POND_ZONES,
+): DuckProjectileStepResult {
+  const ax = proj.x;
+  const ay = proj.y;
+  const az = proj.z;
+
+  proj.age += dt;
+  proj.vy -= GREEN_WATER_GRAVITY * dt;
+  const bx = ax + proj.vx * dt;
+  const by = ay + proj.vy * dt;
+  const bz = az + proj.vz * dt;
+
+  let bestT = Infinity;
+  let bestImpact: DuckProjectileStepResult['impact'] = null;
+  const halfStone = STONE_SIZE * 0.5;
+
+  // 1. Placed & held Red Cube blocks stop green water shots!
+  for (let i = 0; i < stones.length; i++) {
+    const s = stones[i];
+    if (!s.carriedBy) {
+      const t = segmentIntersectsAABB(
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+        s.x - halfStone,
+        s.x + halfStone,
+        s.y,
+        s.y + STONE_SIZE,
+        s.z - halfStone,
+        s.z + halfStone,
+        GREEN_WATER_RADIUS,
+      );
+      if (t !== null && t < bestT) {
+        bestT = t;
+        bestImpact = {
+          hit: 'stone',
+          stoneId: s.id,
+          x: ax + (bx - ax) * t,
+          y: ay + (by - ay) * t,
+          z: az + (bz - az) * t,
+        };
+      }
+    } else if (s.carriedBy !== proj.ownerId) {
+      const holder = actors.find((a) => a.id === s.carriedBy);
+      if (holder) {
+        const shieldX = holder.x - Math.sin(holder.yaw) * 0.66;
+        const shieldZ = holder.z - Math.cos(holder.yaw) * 0.66;
+        const shieldHalf = STONE_SIZE * 0.36;
+        const shieldMinY = holder.y + 0.42;
+        const shieldMaxY = shieldMinY + STONE_SIZE * 0.68;
+        const t = segmentIntersectsAABB(
+          ax,
+          ay,
+          az,
+          bx,
+          by,
+          bz,
+          shieldX - shieldHalf,
+          shieldX + shieldHalf,
+          shieldMinY,
+          shieldMaxY,
+          shieldZ - shieldHalf,
+          shieldZ + shieldHalf,
+          GREEN_WATER_RADIUS,
+        );
+        if (t !== null && t < bestT) {
+          bestT = t;
+          bestImpact = {
+            hit: 'stone',
+            stoneId: s.id,
+            x: ax + (bx - ax) * t,
+            y: ay + (by - ay) * t,
+            z: az + (bz - az) * t,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Stone buildings, ruins piers, arches, cliffs stop green water
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    if (c.kind === 'coping') continue;
+    const t = segmentIntersectsCollider(ax, ay, az, bx, by, bz, c, GREEN_WATER_RADIUS);
+    if (t !== null && t < bestT) {
+      bestT = t;
+      bestImpact = {
+        hit: 'building',
+        x: ax + (bx - ax) * t,
+        y: ay + (by - ay) * t,
+        z: az + (bz - az) * t,
+      };
+    }
+  }
+
+  // 3. Player hitboxes (excluding Lobster Kid)
+  for (let i = 0; i < actors.length; i++) {
+    const actor = actors[i];
+    if (actor.id === proj.ownerId) continue;
+    const hitRadius = actor.hitRadius ?? DUCK_HIT_RADIUS;
+    const hitHeight = actor.hitHeight ?? PLAYER_HEIGHT;
+    const t = segmentIntersectsAABB(
+      ax,
+      ay,
+      az,
+      bx,
+      by,
+      bz,
+      actor.x - hitRadius,
+      actor.x + hitRadius,
+      actor.y,
+      actor.y + hitHeight,
+      actor.z - hitRadius,
+      actor.z + hitRadius,
+      GREEN_WATER_RADIUS * 0.5,
+    );
+    if (t !== null && t < bestT) {
+      const hx = ax + (bx - ax) * t;
+      const hz = az + (bz - az) * t;
+      if (Math.hypot(hx - actor.x, hz - actor.z) <= hitRadius + GREEN_WATER_RADIUS) {
+        bestT = t;
+        bestImpact = {
+          hit: 'player',
+          targetPlayerId: actor.id,
+          x: hx,
+          y: ay + (by - ay) * t,
+          z: hz,
+        };
+      }
+    }
+  }
+
+  // 4. Floor / Water splash
+  const env = getEnvironmentFloorAt(bx, bz, Math.max(0, by), colliders, ponds, 0.05);
+  const floorY = (env.surface === 'water' ? 0.02 : env.y) + GREEN_WATER_RADIUS;
+  if (by <= floorY && by < ay) {
+    const denom = ay - by;
+    const t = denom > 1e-6 ? Math.max(0, Math.min(1, (ay - floorY) / denom)) : 1;
+    if (t < bestT) {
+      bestT = t;
+      bestImpact = {
+        hit: 'ground',
+        x: ax + (bx - ax) * t,
+        y: floorY,
+        z: az + (bz - az) * t,
+      };
+    }
+  }
+
+  if (bestImpact) {
+    proj.x = bestImpact.x;
+    proj.y = bestImpact.y;
+    proj.z = bestImpact.z;
+    return { impact: bestImpact };
+  }
+
+  proj.x = bx;
+  proj.y = by;
+  proj.z = bz;
+  return { impact: null };
+}
+

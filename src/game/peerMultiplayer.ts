@@ -2,6 +2,9 @@ import type {
   CharacterKind,
   DuckEntity,
   DuckProjectile,
+  GreenWaterProjectile,
+  LobsterBossPhase,
+  LobsterBossState,
   PeerConnectionStatus,
   RemotePlayerSnapshot,
   StoneEntity,
@@ -67,6 +70,7 @@ export type PeerMessage =
       stones: StoneEntity[];
       ducks: DuckEntity[];
       hostSnapshot: RemotePlayerSnapshot;
+      lobster: LobsterBossState;
       hostScore: number;
       guestScore: number;
       winnerName: string | null;
@@ -74,6 +78,28 @@ export type PeerMessage =
   | {
       type: 'p2p:player_state';
       player: RemotePlayerSnapshot;
+    }
+  | {
+      type: 'p2p:lobster_state';
+      lobster: LobsterBossState;
+    }
+  | {
+      type: 'p2p:green_water_spawned';
+      projectile: GreenWaterProjectile;
+    }
+  | {
+      type: 'p2p:green_water_impact';
+      id: string;
+      hit: 'player' | 'stone' | 'building' | 'ground';
+      x: number;
+      y: number;
+      z: number;
+      targetPlayerId?: string;
+      hostHp: number;
+      guestHp: number;
+      hostScore: number;
+      guestScore: number;
+      winnerName: string | null;
     }
   | {
       type: 'p2p:duck_grab';
@@ -108,6 +134,9 @@ export type PeerMessage =
       hostScore: number;
       guestScore: number;
       winnerName: string | null;
+      lobsterHp?: number;
+      lobsterPhase?: LobsterBossPhase;
+      lobsterDefeats?: number;
     }
   | {
       type: 'p2p:stone_pickup';
@@ -130,6 +159,7 @@ export type PeerMessage =
       type: 'p2p:round_reset';
       stones: StoneEntity[];
       ducks: DuckEntity[];
+      lobster: LobsterBossState;
       hostScore: number;
       guestScore: number;
     };

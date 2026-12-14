@@ -112,6 +112,51 @@ export type PeerConnectionStatus =
   | 'connected'
   | 'error';
 
+export type LobsterBossPhase = 'submerged' | 'emerging' | 'active' | 'defeated';
+
+export type LobsterWarpState = 'none' | 'vanishing' | 'spawning';
+
+export interface LobsterBossState {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  phase: LobsterBossPhase;
+  timer: number;
+  shootCooldown: number;
+  windupTimer: number;
+  walkDistance: number;
+  grounded: boolean;
+  targetPlayerId: string | null;
+  patrolAngle: number;
+  warpState?: LobsterWarpState;
+  warpTimer?: number;
+  warpCooldown?: number;
+  warpTargetX?: number;
+  warpTargetY?: number;
+  warpTargetZ?: number;
+  warpOriginY?: number;
+}
+
+export interface GreenWaterProjectile {
+  id: string;
+  ownerId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   stonesFound: number;
@@ -143,6 +188,11 @@ export interface HudSnapshot {
   peerStatus: PeerConnectionStatus;
   peerError: string | null;
   peerRole: 'host' | 'guest' | null;
+  lobsterHp: number | null;
+  lobsterMaxHp: number;
+  lobsterPhase: LobsterBossPhase | null;
+  lobsterSpawnSeconds: number | null;
+  lobsterDefeats: number;
 }
 
 export interface PlayerState {

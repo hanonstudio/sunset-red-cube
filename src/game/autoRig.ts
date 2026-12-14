@@ -12,6 +12,18 @@ export type BoyRigPartRegion =
   | 'leftLeg'
   | 'rightLeg';
 
+export type LobsterRigPartRegion =
+  | 'torso'
+  | 'head'
+  | 'hood'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftClaw'
+  | 'rightClaw'
+  | 'leftLeg'
+  | 'rightLeg'
+  | 'tail';
+
 export interface BoneCapsuleSpec {
   name: string;
   parent: string | null;
@@ -712,3 +724,262 @@ export function buildBoyAnimationClips(): THREE.AnimationClip[] {
 
   return [idleClip, walkClip, runClip, jumpClip, carryClip];
 }
+
+// ---------------------------------------------------------------------------
+// 24-Bone Evil Lobster Kid Skeleton (+ 3-Bone Articulated Curved Lobster Tail)
+// ---------------------------------------------------------------------------
+export const LOBSTER_BONE_SPECS: readonly BoneCapsuleSpec[] = [
+  ...BOY_BONE_SPECS,
+  {
+    name: 'TailBase',
+    parent: 'Hips',
+    localPosition: [0.055, -0.06, -0.14],
+    segmentStart: [0.01, 0.50, -0.12],
+    segmentEnd: [0.075, 0.39, -0.24],
+    radius: 0.14,
+  },
+  {
+    name: 'TailMid',
+    parent: 'TailBase',
+    localPosition: [0.075, -0.12, -0.11],
+    segmentStart: [0.075, 0.39, -0.24],
+    segmentEnd: [0.15, 0.27, -0.34],
+    radius: 0.125,
+  },
+  {
+    name: 'TailTip',
+    parent: 'TailMid',
+    localPosition: [0.085, -0.11, -0.08],
+    segmentStart: [0.15, 0.27, -0.34],
+    segmentEnd: [0.24, 0.16, -0.41],
+    radius: 0.15,
+  },
+];
+
+const LOBSTER_REGION_CANDIDATES: Record<LobsterRigPartRegion, string[]> = {
+  torso: ['Hips', 'Spine', 'Chest', 'Neck', 'LeftShoulder', 'RightShoulder'],
+  head: ['Neck', 'Head'],
+  hood: ['Head'],
+  leftArm: ['Chest', 'LeftShoulder', 'LeftUpperArm', 'LeftForearm'],
+  rightArm: ['Chest', 'RightShoulder', 'RightUpperArm', 'RightForearm'],
+  leftClaw: ['LeftHand'],
+  rightClaw: ['RightHand'],
+  leftLeg: ['Hips', 'LeftThigh', 'LeftShin', 'LeftFoot'],
+  rightLeg: ['Hips', 'RightThigh', 'RightShin', 'RightFoot'],
+  tail: ['Hips', 'TailBase', 'TailMid', 'TailTip'],
+};
+
+export function createLobsterSkeleton(): BoySkeletonBuild {
+  const bones: THREE.Bone[] = [];
+  const boneMap = new Map<string, THREE.Bone>();
+  const boneIndexMap = new Map<string, number>();
+
+  LOBSTER_BONE_SPECS.forEach((spec, idx) => {
+    const bone = new THREE.Bone();
+    bone.name = spec.name;
+    bone.position.set(...spec.localPosition);
+    bones.push(bone);
+    boneMap.set(spec.name, bone);
+    boneIndexMap.set(spec.name, idx);
+  });
+
+  LOBSTER_BONE_SPECS.forEach((spec) => {
+    if (spec.parent) {
+      const parentBone = boneMap.get(spec.parent);
+      const childBone = boneMap.get(spec.name);
+      if (parentBone && childBone) {
+        parentBone.add(childBone);
+      }
+    }
+  });
+
+  const rootBone = bones[0];
+  rootBone.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
+  skeleton.calculateInverses();
+
+  return { rootBone, bones, boneMap, boneIndexMap, skeleton };
+}
+
+export function computeLobsterBoneWeights(
+  posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  boneIndexMap: Map<string, number>,
+  region: LobsterRigPartRegion,
+): { skinIndices: Uint16Array; skinWeights: Float32Array } {
+  const count = posAttr.count;
+  const skinIndices = new Uint16Array(count * 4);
+  const skinWeights = new Float32Array(count * 4);
+
+  const candidateSpecs = LOBSTER_REGION_CANDIDATES[region].map((name) => {
+    const spec = LOBSTER_BONE_SPECS.find((s) => s.name === name)!;
+    const boneIdx = boneIndexMap.get(name)!;
+    return { spec, boneIdx };
+  });
+
+  if (candidateSpecs.length === 1) {
+    const singleIdx = candidateSpecs[0].boneIdx;
+    for (let i = 0; i < count; i++) {
+      skinIndices[i * 4] = singleIdx;
+      skinWeights[i * 4] = 1.0;
+    }
+    return { skinIndices, skinWeights };
+  }
+
+  const pairWeights: Array<{ idx: number; w: number }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const px = posAttr.getX(i);
+    const py = posAttr.getY(i);
+    const pz = posAttr.getZ(i);
+
+    pairWeights.length = 0;
+    if (region === 'head') {
+      const neckIdx = boneIndexMap.get('Neck')!;
+      const headIdx = boneIndexMap.get('Head')!;
+      const headWeight = THREE.MathUtils.smoothstep(py, 0.96, 1.05);
+      pairWeights.push({ idx: headIdx, w: Math.max(0.05, headWeight) });
+      if (1 - headWeight > 0.001) pairWeights.push({ idx: neckIdx, w: 1 - headWeight });
+    } else {
+      for (const { spec, boneIdx } of candidateSpecs) {
+        const d = pointToSegmentDistance(
+          px,
+          py,
+          pz,
+          spec.segmentStart[0],
+          spec.segmentStart[1],
+          spec.segmentStart[2],
+          spec.segmentEnd[0],
+          spec.segmentEnd[1],
+          spec.segmentEnd[2],
+        );
+        const normD = d / Math.max(0.05, spec.radius);
+        const w = 1.0 / Math.pow(normD + 0.16, 4.2);
+        pairWeights.push({ idx: boneIdx, w });
+      }
+    }
+
+    pairWeights.sort((a, b) => b.w - a.w);
+    const top = pairWeights.slice(0, 4);
+    let sum = 0;
+    for (let k = 0; k < top.length; k++) sum += top[k].w;
+    if (sum <= 1e-8) sum = 1;
+
+    for (let k = 0; k < 4; k++) {
+      if (k < top.length) {
+        skinIndices[i * 4 + k] = top[k].idx;
+        skinWeights[i * 4 + k] = top[k].w / sum;
+      } else {
+        skinIndices[i * 4 + k] = 0;
+        skinWeights[i * 4 + k] = 0;
+      }
+    }
+  }
+
+  return { skinIndices, skinWeights };
+}
+
+export function autoRigLobsterGeometryToSkeleton(
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  skeletonBuild: BoySkeletonBuild,
+  region: LobsterRigPartRegion,
+  meshName: string,
+): THREE.SkinnedMesh {
+  const posAttr = geometry.getAttribute('position');
+  const { skinIndices, skinWeights } = computeLobsterBoneWeights(
+    posAttr,
+    skeletonBuild.boneIndexMap,
+    region,
+  );
+
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+  const skinnedMesh = new THREE.SkinnedMesh(geometry, material);
+  skinnedMesh.name = meshName;
+  skinnedMesh.castShadow = true;
+  skinnedMesh.receiveShadow = true;
+  skinnedMesh.bind(skeletonBuild.skeleton);
+  return skinnedMesh;
+}
+
+export function buildLobsterAnimationClips(): THREE.AnimationClip[] {
+  const baseClips = buildBoyAnimationClips();
+  const tailTracksByClip: Record<string, THREE.KeyframeTrack[]> = {
+    Idle: [
+      makeSmoothLoopTrack('TailBase', 2.6, 8, (p) => [
+        0.04 * Math.sin(p),
+        0.10 * Math.cos(p),
+        0.03 * Math.sin(p),
+      ]),
+      makeSmoothLoopTrack('TailMid', 2.6, 8, (p) => [
+        0.05 * Math.cos(p),
+        0.14 * Math.sin(p),
+        0.04 * Math.cos(p),
+      ]),
+      makeSmoothLoopTrack('TailTip', 2.6, 8, (p) => [
+        0.08 * Math.sin(p + 0.6),
+        0.18 * Math.cos(p + 0.6),
+        0,
+      ]),
+    ],
+    Walk: [
+      makeSmoothLoopTrack('TailBase', 0.8, 8, (p) => [
+        0.06 * Math.sin(p * 2),
+        0.16 * Math.sin(p),
+        0.04 * Math.cos(p),
+      ]),
+      makeSmoothLoopTrack('TailMid', 0.8, 8, (p) => [
+        0.08 * Math.cos(p * 2),
+        0.22 * Math.sin(p - 0.5),
+        0,
+      ]),
+      makeSmoothLoopTrack('TailTip', 0.8, 8, (p) => [
+        0.10 * Math.sin(p * 2),
+        0.26 * Math.sin(p - 1.0),
+        0,
+      ]),
+    ],
+    Run: [
+      makeSmoothLoopTrack('TailBase', 0.52, 8, (p) => [
+        0.12 + 0.08 * Math.sin(p * 2),
+        0.22 * Math.sin(p),
+        0,
+      ]),
+      makeSmoothLoopTrack('TailMid', 0.52, 8, (p) => [
+        0.10 + 0.09 * Math.cos(p * 2),
+        0.28 * Math.sin(p - 0.5),
+        0,
+      ]),
+      makeSmoothLoopTrack('TailTip', 0.52, 8, (p) => [
+        0.12 * Math.sin(p * 2),
+        0.34 * Math.sin(p - 1.0),
+        0,
+      ]),
+    ],
+    Jump: [
+      makeQuatTrack('TailBase', [0, 0.4, 0.8], [
+        [0.24, 0.08, 0],
+        [0.14, -0.08, 0],
+        [0.24, 0.08, 0],
+      ]),
+      makeQuatTrack('TailMid', [0, 0.4, 0.8], [
+        [0.22, 0.12, 0],
+        [0.12, -0.12, 0],
+        [0.22, 0.12, 0],
+      ]),
+      makeQuatTrack('TailTip', [0, 0.4, 0.8], [
+        [0.18, 0.16, 0],
+        [0.10, -0.16, 0],
+        [0.18, 0.16, 0],
+      ]),
+    ],
+  };
+
+  return baseClips.map((clip) => {
+    const extra = tailTracksByClip[clip.name];
+    if (!extra) return clip;
+    return new THREE.AnimationClip(clip.name, clip.duration, [...clip.tracks, ...extra]);
+  });
+}
+

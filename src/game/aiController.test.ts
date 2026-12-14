@@ -42,12 +42,16 @@ test('4-character room code generator and normalizer format cleanly', () => {
   assert.equal(normalizeFourCharCode('k7m2'), 'K7M2');
 });
 
-test('AI bot navigates toward nearest duck while avoiding obstacles', () => {
+test('AI teammate uses fixed Boy/Girl labels, spawns beside player, and navigates toward nearest duck', () => {
+  const defaultBot = createBotAgentState('girl', 'bot-default');
+  assert.equal(defaultBot.name, 'AI Girl');
+  assert.equal(createBotAgentState('boy', 'bot-boy').name, 'AI Boy');
+
   const bot = createBotAgentState('girl', 'bot-test', { x: 0, y: 0, z: 4, yaw: 0 });
   const duck = makeDuck('d-near', 0, -2.5);
   // Place a red stone directly in front of the bot along z=1.5 so straight path is blocked
   const obstacleStone = makeStone('obs-1', 0, 0, 1.5);
-  const target: BotTargetInfo = {
+  const teammate: BotTargetInfo = {
     id: 'local',
     x: 10,
     y: 0,
@@ -60,7 +64,7 @@ test('AI bot navigates toward nearest duck while avoiding obstacles', () => {
 
   let grabbedDuckId: string | null = null;
   for (let i = 0; i < 260; i++) {
-    stepBotAgent(bot, target, [duck], [obstacleStone], 0.02, {
+    stepBotAgent(bot, teammate, [duck], [obstacleStone], 0.02, {
       onGrabDuck: (d) => {
         d.active = false;
         bot.leftHandDucks = 1;
@@ -77,79 +81,160 @@ test('AI bot navigates toward nearest duck while avoiding obstacles', () => {
   assert.equal(grabbedDuckId, 'd-near');
 });
 
-test('AI bot holding duck strafes out from behind cover, faces player, waits briefly, and throws', () => {
+test('AI teammate never attacks human teammate and throws ducks at Evil Lobster Kid when visible', () => {
+  const teammate: BotTargetInfo = {
+    id: 'local',
+    x: 0,
+    y: 0,
+    z: 6,
+    vx: 0,
+    vz: 0,
+    hp: 10,
+    totalDucks: 0,
+  };
+
+  // 1. When boss has not appeared yet, AI teammate never throws at human teammate
+  const waitingBot = createBotAgentState('girl', 'bot-wait', { x: 0, y: 0, z: 8, yaw: 0 });
+  waitingBot.leftHandDucks = 3;
+  waitingBot.throwCooldown = 0;
+  waitingBot.aimDelayTimer = 0;
+  for (let i = 0; i < 80; i++) {
+    stepBotAgent(
+      waitingBot,
+      teammate,
+      [],
+      [],
+      0.02,
+      {
+        onGrabDuck: () => {},
+        onThrowDuck: () => {
+          assert.fail('AI teammate must not throw ducks at the human teammate');
+        },
+        onPickupStone: () => {},
+        onPlaceStone: () => {},
+      },
+      null,
+    );
+  }
+
+  // 2. Boss behind watchtower cover -> AI strafes for line of sight before throwing
   const bot = createBotAgentState('girl', 'bot-test', { x: 12.2, y: 0, z: -12.0, yaw: 0 });
   bot.leftHandDucks = 1;
   bot.throwCooldown = 0;
   bot.aimDelayTimer = 0;
-
-  // Target is on the far side of the watchtower (z=-22) so watchtower blocks direct LOS initially
-  const targetBehindTower: BotTargetInfo = {
-    id: 'local',
+  const bossBehindTower: BotTargetInfo = {
+    id: 'evil-lobster',
     x: 12.2,
     y: 0,
     z: -22.0,
     vx: 0,
     vz: 0,
-    hp: 10,
+    hp: 20,
     totalDucks: 0,
   };
 
-  stepBotAgent(bot, targetBehindTower, [], [], 0.02, {
-    onGrabDuck: () => {},
-    onThrowDuck: () => {
-      assert.fail('Bot should not throw through watchtower cover');
+  stepBotAgent(
+    bot,
+    teammate,
+    [],
+    [],
+    0.02,
+    {
+      onGrabDuck: () => {},
+      onThrowDuck: () => {
+        assert.fail('Bot should not throw through watchtower cover');
+      },
+      onPickupStone: () => {},
+      onPlaceStone: () => {},
     },
-    onPickupStone: () => {},
-    onPlaceStone: () => {},
-  });
+    bossBehindTower,
+  );
   assert.equal(bot.aiState, 'seek_los');
 
-  // Now move bot and target into open courtyard with clear LOS, facing away initially
+  // 3. Boss in open courtyard with clear LOS -> AI turns, waits aim delay, and throws at Evil Lobster Kid
   const openBot = createBotAgentState('girl', 'bot-open', { x: 0, y: 0, z: 0, yaw: 0 });
   openBot.leftHandDucks = 1;
   openBot.throwCooldown = 0;
-  const openTarget: BotTargetInfo = {
-    id: 'local',
+  const openBoss: BotTargetInfo = {
+    id: 'evil-lobster',
     x: 0,
     y: 0,
     z: 8,
     vx: 0,
     vz: 0,
-    hp: 10,
+    hp: 20,
     totalDucks: 0,
   };
 
   let threwImmediately = false;
-  stepBotAgent(openBot, openTarget, [], [], 0.02, {
-    onGrabDuck: () => {},
-    onThrowDuck: () => {
-      threwImmediately = true;
+  stepBotAgent(
+    openBot,
+    teammate,
+    [],
+    [],
+    0.02,
+    {
+      onGrabDuck: () => {},
+      onThrowDuck: () => {
+        threwImmediately = true;
+      },
+      onPickupStone: () => {},
+      onPlaceStone: () => {},
     },
-    onPickupStone: () => {},
-    onPlaceStone: () => {},
-  });
+    openBoss,
+  );
   assert.equal(openBot.aiState, 'aim_and_throw');
   assert.equal(threwImmediately, false, 'Bot must respect realistic aim delay before throwing');
 
   let threwDuck = false;
   let throwDirZ = 0;
   for (let i = 0; i < 80; i++) {
-    stepBotAgent(openBot, openTarget, [], [], 0.02, {
-      onGrabDuck: () => {},
-      onThrowDuck: (_dirX, _dirY, dirZ) => {
-        openBot.leftHandDucks = 0;
-        threwDuck = true;
-        throwDirZ = dirZ;
+    stepBotAgent(
+      openBot,
+      teammate,
+      [],
+      [],
+      0.02,
+      {
+        onGrabDuck: () => {},
+        onThrowDuck: (_dirX, _dirY, dirZ) => {
+          openBot.leftHandDucks = 0;
+          threwDuck = true;
+          throwDirZ = dirZ;
+        },
+        onPickupStone: () => {},
+        onPlaceStone: () => {},
       },
-      onPickupStone: () => {},
-      onPlaceStone: () => {},
-    });
+      openBoss,
+    );
     if (threwDuck) break;
   }
 
-  assert.equal(threwDuck, true, 'Bot should throw duck after turning and aim delay');
-  assert.ok(throwDirZ > 0.5, `Expected throw toward +Z target, got dirZ=${throwDirZ}`);
+  assert.equal(threwDuck, true, 'Bot should throw duck at Evil Lobster Kid after turning and aim delay');
+  assert.ok(throwDirZ > 0.5, `Expected throw toward +Z boss, got dirZ=${throwDirZ}`);
   const expectedYaw = Math.atan2(0, -1); // facing +Z => yaw = PI
   assert.ok(Math.abs(normalizeAngle(expectedYaw - openBot.yaw)) < 0.35);
+
+  // 4. Knocked-out AI teammate (hp = 0) does not grab or throw
+  const koBot = createBotAgentState('boy', 'bot-ko', { x: 0, y: 0, z: 0, yaw: 0 });
+  koBot.hp = 0;
+  koBot.leftHandDucks = 2;
+  koBot.throwCooldown = 0;
+  koBot.aimDelayTimer = 0;
+  for (let i = 0; i < 30; i++) {
+    stepBotAgent(
+      koBot,
+      teammate,
+      [makeDuck('d-ko', 0, 0.5)],
+      [],
+      0.02,
+      {
+        onGrabDuck: () => assert.fail('Knocked-out bot must not grab'),
+        onThrowDuck: () => assert.fail('Knocked-out bot must not throw'),
+        onPickupStone: () => {},
+        onPlaceStone: () => {},
+      },
+      openBoss,
+    );
+  }
 });

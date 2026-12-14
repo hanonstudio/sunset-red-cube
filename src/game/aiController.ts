@@ -18,7 +18,7 @@ import type {
   PlayerState,
   StoneEntity,
 } from './types.ts';
-import { POND_ZONES, WORLD_COLLIDERS } from './worldLayout.ts';
+import { POND_ZONES, TEAMMATE_SPAWN, WORLD_COLLIDERS } from './worldLayout.ts';
 
 export type BotBehaviorState = 'seek_duck' | 'seek_los' | 'aim_and_throw' | 'shield_cover';
 
@@ -62,11 +62,11 @@ export interface BotStepCallbacks {
 export function createBotAgentState(
   character: CharacterKind,
   id = 'bot-opponent',
-  spawn = { x: -2.4, y: 0, z: -8.6, yaw: Math.PI },
+  spawn = TEAMMATE_SPAWN,
 ): BotAgentState {
   return {
     id,
-    name: character === 'girl' ? 'Maya (Bot)' : 'Leo (Bot)',
+    name: character === 'girl' ? 'AI Girl' : 'AI Boy',
     character,
     isBot: true,
     aiState: 'seek_duck',
@@ -226,7 +226,15 @@ export function stepBotAgent(
   stones: StoneEntity[],
   dt: number,
   callbacks: BotStepCallbacks,
+  bossTarget: BotTargetInfo | null = null,
 ): void {
+  if (bot.hp <= 0) {
+    bot.vx = 0;
+    bot.vz = 0;
+    stepPlayerPhysics(bot, 0, 0, false, false, dt, stones, WORLD_COLLIDERS, POND_ZONES);
+    return;
+  }
+
   bot.throwCooldown = Math.max(0, bot.throwCooldown - dt);
   bot.grabCooldown = Math.max(0, bot.grabCooldown - dt);
   bot.shieldTimer = Math.max(0, bot.shieldTimer - dt);
@@ -246,22 +254,25 @@ export function stepBotAgent(
 
   const totalDucks = bot.leftHandDucks + bot.rightHandDucks;
 
+  // Co-op teammate: AI ONLY attacks Evil Lobster Kid, never the human teammate!
+  const activeTarget: BotTargetInfo | null = bossTarget && bossTarget.hp > 0 ? bossTarget : null;
+
   // Determine state transitions cleanly
   if (bot.carriedStoneId) {
     bot.aiState = 'shield_cover';
-  } else if (totalDucks === 0) {
+  } else if (totalDucks === 0 || (!activeTarget && totalDucks < 3)) {
     bot.aiState = 'seek_duck';
-  } else if (!target) {
+  } else if (!activeTarget) {
     bot.aiState = 'seek_los';
   } else {
-    const dist = Math.hypot(target.x - bot.x, target.z - bot.z);
+    const dist = Math.hypot(activeTarget.x - bot.x, activeTarget.z - bot.z);
     const blockedByCover = hasCoverBetween(
       bot.x,
       bot.y + 0.95,
       bot.z,
-      target.x,
-      target.y + 0.95,
-      target.z,
+      activeTarget.x,
+      activeTarget.y + 0.95,
+      activeTarget.z,
       stones,
       WORLD_COLLIDERS,
     );
@@ -276,9 +287,9 @@ export function stepBotAgent(
 
   // Execute active state machine behavior
   if (bot.aiState === 'shield_cover' && bot.carriedStoneId) {
-    if (target) {
-      const dx = target.x - bot.x;
-      const dz = target.z - bot.z;
+    if (activeTarget) {
+      const dx = activeTarget.x - bot.x;
+      const dz = activeTarget.z - bot.z;
       const d = Math.hypot(dx, dz) || 1;
       turnBotSmoothlyToward(bot, Math.atan2(-dx / d, -dz / d), dt, 12);
       explicitFacing = true;
@@ -343,9 +354,9 @@ export function stepBotAgent(
       moveZ = steered.z * 0.65;
     }
   } else if (bot.aiState === 'seek_los') {
-    if (target) {
-      const dx = target.x - bot.x;
-      const dz = target.z - bot.z;
+    if (activeTarget) {
+      const dx = activeTarget.x - bot.x;
+      const dz = activeTarget.z - bot.z;
       const dist = Math.hypot(dx, dz) || 1;
       const dirToTargetX = dx / dist;
       const dirToTargetZ = dz / dist;
@@ -357,8 +368,8 @@ export function stepBotAgent(
       const leftStepZ = bot.z + dirToTargetX * 2.2;
       const rightStepX = bot.x + dirToTargetZ * 2.2;
       const rightStepZ = bot.z - dirToTargetX * 2.2;
-      const leftClear = !hasCoverBetween(leftStepX, bot.y + 0.95, leftStepZ, target.x, target.y + 0.95, target.z, stones, WORLD_COLLIDERS);
-      const rightClear = !hasCoverBetween(rightStepX, bot.y + 0.95, rightStepZ, target.x, target.y + 0.95, target.z, stones, WORLD_COLLIDERS);
+      const leftClear = !hasCoverBetween(leftStepX, bot.y + 0.95, leftStepZ, activeTarget.x, activeTarget.y + 0.95, activeTarget.z, stones, WORLD_COLLIDERS);
+      const rightClear = !hasCoverBetween(rightStepX, bot.y + 0.95, rightStepZ, activeTarget.x, activeTarget.y + 0.95, activeTarget.z, stones, WORLD_COLLIDERS);
       if (leftClear && !rightClear) bot.strafeDir = 1;
       else if (rightClear && !leftClear) bot.strafeDir = -1;
 
@@ -368,8 +379,8 @@ export function stepBotAgent(
       moveX = steered.x;
       moveZ = steered.z;
 
-      // Opportunistically shield with a nearby red block when low HP & opponent holds ducks
-      if (canPlayerGrabRedCube(bot) && target.totalDucks > 0 && bot.hp <= 5 && Math.random() < 0.03) {
+      // Opportunistically shield with a nearby red block when low HP & boss is active
+      if (canPlayerGrabRedCube(bot) && bot.hp <= 5 && Math.random() < 0.03) {
         const stone = findPickupCandidate(bot, stones);
         if (stone) {
           callbacks.onPickupStone(stone);
@@ -377,14 +388,26 @@ export function stepBotAgent(
         }
       }
     } else {
-      const angle = Math.atan2(bot.z, bot.x) + 0.6;
-      const steered = chooseObstacleAwareSteer(bot, Math.cos(angle), Math.sin(angle), stones);
-      moveX = steered.x * 0.5;
-      moveZ = steered.z * 0.5;
+      // Wait alertly near the south courtyard facing the pond while the monster is still underwater
+      const guardX = target ? Math.max(-5.5, Math.min(5.5, target.x + 2.2)) : TEAMMATE_SPAWN.x;
+      const guardZ = target ? Math.max(3.6, Math.min(10.5, target.z)) : TEAMMATE_SPAWN.z;
+      const dx = guardX - bot.x;
+      const dz = guardZ - bot.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1.2) {
+        const steered = chooseObstacleAwareSteer(bot, dx / d, dz / d, stones);
+        moveX = steered.x * 0.72;
+        moveZ = steered.z * 0.72;
+      } else {
+        const pondDx = -0.4 - bot.x;
+        const pondDz = -2.3 - bot.z;
+        turnBotSmoothlyToward(bot, Math.atan2(-pondDx, -pondDz), dt, 6.5);
+        explicitFacing = true;
+      }
     }
-  } else if (bot.aiState === 'aim_and_throw' && target) {
-    const dx = target.x - bot.x;
-    const dz = target.z - bot.z;
+  } else if (bot.aiState === 'aim_and_throw' && activeTarget) {
+    const dx = activeTarget.x - bot.x;
+    const dz = activeTarget.z - bot.z;
     const dist = Math.hypot(dx, dz) || 1;
     const dirToTargetX = dx / dist;
     const dirToTargetZ = dz / dist;
@@ -405,7 +428,7 @@ export function stepBotAgent(
     moveX = steered.x * 0.82;
     moveZ = steered.z * 0.82;
 
-    // Smoothly turn to face the player before releasing the duck
+    // Smoothly turn to face the target before releasing the duck
     const desiredFaceYaw = Math.atan2(-dirToTargetX, -dirToTargetZ);
     turnBotSmoothlyToward(bot, desiredFaceYaw, dt, 13);
     explicitFacing = true;
@@ -417,7 +440,7 @@ export function stepBotAgent(
       bot.throwCooldown <= 0 &&
       facingDiff < 0.34
     ) {
-      const aim = computeBotThrowDirection(bot, target);
+      const aim = computeBotThrowDirection(bot, activeTarget);
       callbacks.onThrowDuck(aim.dirX, aim.dirY, aim.dirZ);
       bot.throwCooldown = 1.05 + Math.random() * 0.7;
       bot.aimDelayTimer = 0.32 + Math.random() * 0.25;

@@ -24,7 +24,9 @@ import {
   type AttachedContactShadow,
   type ContactShadowSystem,
 } from './shaders';
+import { createEvilLobsterRig, type EvilLobsterRig } from './lobsterCharacter';
 import {
+  createInitialLobsterBoss,
   canPlayerGrabDuck,
   canPlayerGrabRedCube,
   computePlacementPreview,
@@ -38,11 +40,18 @@ import {
   findDuckGrabCandidate,
   findPickupCandidate,
   getEnvironmentFloorAt,
+  GREEN_WATER_SPEED,
   hasStoneOnTop,
+  LOBSTER_BOSS_ID,
+  LOBSTER_HEIGHT,
+  LOBSTER_HIT_RADIUS,
   MAX_DUCKS_PER_HAND,
   MAX_HP,
+  MAX_LOBSTER_HP,
   normalizeAngle,
   stepDuckProjectile,
+  stepGreenWaterProjectile,
+  stepLobsterBoss,
   stepPlayerPhysics,
 } from './rules';
 import { buildRuinsEnvironment, type RuinsSceneAssets } from './ruinsEnvironment';
@@ -52,7 +61,9 @@ import type {
   DuckEntity,
   DuckProjectile,
   GamePhase,
+  GreenWaterProjectile,
   HudSnapshot,
+  LobsterBossState,
   PeerConnectionStatus,
   PlayerState,
   RemotePlayerSnapshot,
@@ -66,6 +77,7 @@ import {
   PLAYER_SPAWN,
   POND_ZONES,
   STONE_SIZE,
+  TEAMMATE_SPAWN,
   WATERFALL_SOURCE,
   WORLD_COLLIDERS,
 } from './worldLayout';
@@ -124,6 +136,14 @@ interface ImpactBounceVisual {
   spinZ: number;
 }
 
+interface GreenWaterVisual {
+  data: GreenWaterProjectile;
+  mesh: THREE.Group;
+  trail: DuckYellowTrailEffect;
+}
+
+type NameplateStyle = CharacterKind | 'lobster';
+
 interface RemotePlayerActor {
   snapshot: RemotePlayerSnapshot;
   rig: BoyCharacterRig;
@@ -145,23 +165,18 @@ interface RemotePlayerActor {
   prevGrounded: boolean;
 }
 
-const GUEST_SPAWN = { x: -2.4, y: 0, z: -8.6, yaw: Math.PI };
+const GUEST_SPAWN = TEAMMATE_SPAWN;
 
 function sanitizeRoomInput(raw: string): string {
   const cleaned = normalizeFourCharCode(raw);
   return cleaned || 'ABCD';
 }
 
-function sanitizeDisplayName(raw: string, fallbackChar: CharacterKind): string {
-  const cleaned = raw
-    .replace(/[\u0000-\u001F\u007F<>]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 16);
-  return cleaned || (fallbackChar === 'girl' ? 'Maya' : 'Leo');
+function fixedCharacterName(character: CharacterKind): string {
+  return character === 'girl' ? 'Girl' : 'Boy';
 }
 
-function createNameplateSprite(name: string, character: CharacterKind, hp = MAX_HP): {
+function createNameplateSprite(name: string, style: NameplateStyle, hp = MAX_HP): {
   sprite: THREE.Sprite;
   texture: THREE.CanvasTexture;
   material: THREE.SpriteMaterial;
@@ -169,10 +184,10 @@ function createNameplateSprite(name: string, character: CharacterKind, hp = MAX_
 } {
   const label = `${name} · ${hp} HP`;
   const canvas = document.createElement('canvas');
-  canvas.width = 320;
+  canvas.width = 340;
   canvas.height = 68;
   const ctx = canvas.getContext('2d')!;
-  drawNameplateCanvas(ctx, canvas.width, canvas.height, label, character);
+  drawNameplateCanvas(ctx, canvas.width, canvas.height, label, style);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -182,8 +197,8 @@ function createNameplateSprite(name: string, character: CharacterKind, hp = MAX_
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(material);
-  sprite.position.set(0, 1.72, 0);
-  sprite.scale.set(1.5, 0.32, 1);
+  sprite.position.set(0, style === 'lobster' ? 1.92 : 1.72, 0);
+  sprite.scale.set(style === 'lobster' ? 1.78 : 1.5, 0.34, 1);
   return { sprite, texture, material, label };
 }
 
@@ -192,28 +207,33 @@ function drawNameplateCanvas(
   width: number,
   height: number,
   label: string,
-  character: CharacterKind,
+  style: NameplateStyle,
 ): void {
   ctx.clearRect(0, 0, width, height);
-  ctx.font = 'bold 24px "Plus Jakarta Sans", system-ui, sans-serif';
-  const textWidth = Math.min(280, Math.ceil(ctx.measureText(label).width));
+  ctx.font = 'bold 23px "Plus Jakarta Sans", system-ui, sans-serif';
+  const textWidth = Math.min(300, Math.ceil(ctx.measureText(label).width));
   const boxW = Math.max(96, textWidth + 30);
   const boxH = 42;
   const boxX = (width - boxW) * 0.5;
   const boxY = (height - boxH) * 0.5;
 
-  ctx.fillStyle = character === 'girl' ? 'rgba(255, 245, 224, 0.94)' : 'rgba(247, 238, 220, 0.94)';
-  ctx.strokeStyle = character === 'girl' ? '#c96525' : '#3a495e';
+  ctx.fillStyle =
+    style === 'lobster'
+      ? 'rgba(255, 236, 224, 0.96)'
+      : style === 'girl'
+        ? 'rgba(255, 245, 224, 0.94)'
+        : 'rgba(247, 238, 220, 0.94)';
+  ctx.strokeStyle = style === 'lobster' ? '#9e2318' : style === 'girl' ? '#c96525' : '#3a495e';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.roundRect(boxX, boxY, boxW, boxH, 12);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#253244';
+  ctx.fillStyle = style === 'lobster' ? '#6e1c16' : '#253244';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, width * 0.5, height * 0.5 + 1, 270);
+  ctx.fillText(label, width * 0.5, height * 0.5 + 1, 290);
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -255,6 +275,25 @@ export class RuinsGameEngine {
   private duckVisuals = new Map<string, DuckVisual>();
   private projectiles = new Map<string, ProjectileVisual>();
   private impactBounces: ImpactBounceVisual[] = [];
+  private greenWaterProjectiles = new Map<string, GreenWaterVisual>();
+  private greenWaterCoreGeo: THREE.SphereGeometry;
+  private greenWaterHaloGeo: THREE.SphereGeometry;
+  private greenWaterMat: THREE.MeshStandardMaterial;
+  private greenWaterHaloMat: THREE.MeshBasicMaterial;
+  private lobsterState: LobsterBossState = createInitialLobsterBoss();
+  private lobsterRig: EvilLobsterRig;
+  private lobsterShadow: AttachedContactShadow;
+  private lobsterTargetRing: THREE.Mesh;
+  private lobsterTargetRingMat: THREE.MeshBasicMaterial;
+  private lobsterHighlightAmount = 0;
+  private lobsterNameplate: THREE.Sprite;
+  private lobsterNameplateTex: THREE.CanvasTexture;
+  private lobsterNameplateMat: THREE.SpriteMaterial;
+  private lastLobsterLabel = '';
+  private lobsterHitFlashTimer = 0;
+  private lobsterEmergeBubbleTimer = 0;
+  private lobsterNetSyncAccum = 0;
+  private lobsterDefeats = 0;
   private lockedTargetId: string | null = null;
   private offlineBot: BotAgentState | null = null;
   private winnerName: string | null = null;
@@ -270,7 +309,7 @@ export class RuinsGameEngine {
   private player: PlayerState;
 
   private characterKind: CharacterKind = 'boy';
-  private playerName = 'Leo';
+  private playerName = 'Boy';
   private roomCode = '';
   private roomMode: RoomMode = 'ai';
   private localPlayerId: string = 'local';
@@ -417,16 +456,12 @@ export class RuinsGameEngine {
     const params = new URLSearchParams(window.location.search);
     if (params.get('char') === 'girl') {
       this.characterKind = 'girl';
-      this.playerName = 'Maya';
+      this.playerName = 'Girl';
     }
     const urlPeer = params.get('peer');
     if (urlPeer) {
       this.roomCode = sanitizeRoomInput(urlPeer);
       this.roomMode = 'multiplayer';
-    }
-    const urlName = params.get('name');
-    if (urlName) {
-      this.playerName = sanitizeDisplayName(urlName, this.characterKind);
     }
 
     this.duckFactory = createRubberDuckFactory();
@@ -487,6 +522,54 @@ export class RuinsGameEngine {
     this.boyShadow = this.contactShadowSystem.attachShadow(this.boy.root, { radius: 1.08 });
     this.oudShadow = this.contactShadowSystem.attachShadow(this.oudMusician.root, { radius: 1.55 });
     this.oudShadow.update(OUD_MUSICIAN_SPOT.y);
+
+    // Evil Lobster Kid unplayable boss (emerges from pond & shoots green water)
+    this.lobsterRig = createEvilLobsterRig();
+    this.lobsterRig.root.position.set(this.lobsterState.x, this.lobsterState.y, this.lobsterState.z);
+    this.lobsterRig.root.rotation.y = this.lobsterState.yaw;
+    this.lobsterRig.root.visible = false;
+    const lobsterNp = createNameplateSprite(this.lobsterState.name, 'lobster', this.lobsterState.hp);
+    this.lobsterNameplate = lobsterNp.sprite;
+    this.lobsterNameplateTex = lobsterNp.texture;
+    this.lobsterNameplateMat = lobsterNp.material;
+    this.lastLobsterLabel = lobsterNp.label;
+    this.lobsterRig.root.add(this.lobsterNameplate);
+
+    const lobsterRingGeo = new THREE.RingGeometry(0.56, 0.69, 28);
+    lobsterRingGeo.rotateX(-Math.PI / 2);
+    this.lobsterTargetRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffd84d,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.lobsterTargetRing = new THREE.Mesh(lobsterRingGeo, this.lobsterTargetRingMat);
+    this.lobsterTargetRing.position.set(0, 0.25, 0);
+    this.lobsterTargetRing.visible = false;
+    this.lobsterRig.root.add(this.lobsterTargetRing);
+
+    this.scene.add(this.lobsterRig.root);
+    this.lobsterShadow = this.contactShadowSystem.attachShadow(this.lobsterRig.root, { radius: 1.25 });
+    this.lobsterShadow.mesh.visible = false;
+
+    this.greenWaterCoreGeo = new THREE.SphereGeometry(0.16, 12, 10);
+    this.greenWaterHaloGeo = new THREE.SphereGeometry(0.24, 10, 8);
+    this.greenWaterMat = new THREE.MeshStandardMaterial({
+      color: 0x3ef068,
+      emissive: 0x1fc445,
+      emissiveIntensity: 0.72,
+      roughness: 0.18,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.greenWaterHaloMat = new THREE.MeshBasicMaterial({
+      color: 0x9bff73,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+
     for (const s of this.stones) {
       const vis = this.envAssets.stoneVisuals.get(s.id);
       if (vis) {
@@ -523,7 +606,7 @@ export class RuinsGameEngine {
 
         const guestSnap: RemotePlayerSnapshot = {
           id: 'peer-guest',
-          name: sanitizeDisplayName(guestName, guestCharacter),
+          name: fixedCharacterName(guestCharacter),
           character: guestCharacter,
           x: GUEST_SPAWN.x,
           y: GUEST_SPAWN.y,
@@ -553,6 +636,7 @@ export class RuinsGameEngine {
           stones: this.stones.map((s) => ({ ...s })),
           ducks: this.ducks.map((d) => ({ ...d })),
           hostSnapshot: hostSnap,
+          lobster: { ...this.lobsterState },
           hostScore: this.localScore,
           guestScore: this.opponentScore,
           winnerName: null,
@@ -811,6 +895,9 @@ export class RuinsGameEngine {
 
         this.applyServerStones(msg.stones);
         this.applyServerDucks(msg.ducks);
+        if (msg.lobster) {
+          this.applyServerLobster(msg.lobster);
+        }
         this.upsertRemotePlayer(msg.hostSnapshot);
         this.enterPlayingMatch(msg.guestSpawn.yaw);
         break;
@@ -825,6 +912,36 @@ export class RuinsGameEngine {
             : msg.player;
         this.upsertRemotePlayer(nextSnap);
         this.pushHudSnapshot(false);
+        break;
+      }
+      case 'p2p:lobster_state': {
+        if (this.peerRole !== 'guest') return;
+        this.applyServerLobster(msg.lobster);
+        this.pushHudSnapshot(false);
+        break;
+      }
+      case 'p2p:green_water_spawned': {
+        this.spawnGreenWaterProjectile(msg.projectile);
+        this.lobsterRig.triggerShootAnim();
+        this.audio.playGreenWaterShoot();
+        break;
+      }
+      case 'p2p:green_water_impact': {
+        this.handleGreenWaterImpact(msg.id, msg.hit, msg.x, msg.y, msg.z, msg.targetPlayerId);
+        if (this.peerRole === 'guest') {
+          this.player.hp = msg.guestHp;
+          this.localScore = msg.guestScore;
+          this.opponentScore = msg.hostScore;
+          const hostActor = this.remotePlayers.get('peer-host');
+          if (hostActor) {
+            hostActor.snapshot.hp = msg.hostHp;
+            this.refreshRemoteNameplate(hostActor);
+          }
+          if (msg.winnerName && !this.winnerName) {
+            this.winnerName = msg.winnerName;
+          }
+        }
+        this.pushHudSnapshot(true);
         break;
       }
       case 'p2p:duck_grab': {
@@ -863,6 +980,9 @@ export class RuinsGameEngine {
       }
       case 'p2p:projectile_impact': {
         this.handleVisualProjectileImpact(msg.id, msg.hit, msg.x, msg.y, msg.z, msg.targetPlayerId);
+        if (msg.targetPlayerId === LOBSTER_BOSS_ID) {
+          this.lobsterHitFlashTimer = 0.28;
+        }
         if (this.peerRole === 'guest') {
           this.player.hp = msg.guestHp;
           this.localScore = msg.guestScore;
@@ -872,9 +992,24 @@ export class RuinsGameEngine {
             hostActor.snapshot.hp = msg.hostHp;
             this.refreshRemoteNameplate(hostActor);
           }
+          if (typeof msg.lobsterHp === 'number') {
+            this.lobsterState.hp = msg.lobsterHp;
+          }
+          if (msg.lobsterPhase) {
+            if (msg.lobsterPhase === 'defeated' && this.lobsterState.phase !== 'defeated') {
+              this.audio.playCairnCelebration();
+              this.envAssets.spawnBurst(this.lobsterState.x, 0.45, this.lobsterState.z, 0xdcf7fc, 14, 3.6);
+              this.envAssets.spawnBurst(this.lobsterState.x, 0.75, this.lobsterState.z, 0xffd24a, 10, 3.0);
+            }
+            this.lobsterState.phase = msg.lobsterPhase;
+          }
+          if (typeof msg.lobsterDefeats === 'number') {
+            this.lobsterDefeats = msg.lobsterDefeats;
+          }
+          this.refreshLobsterNameplate();
           if (msg.winnerName && !this.winnerName) {
             this.winnerName = msg.winnerName;
-            if (msg.winnerName === this.playerName) {
+            if (msg.winnerName === 'Team Victory') {
               this.audio.playCairnCelebration();
             }
           }
@@ -923,6 +1058,9 @@ export class RuinsGameEngine {
         this.boy.updateHeldDucks(0, 0);
         this.applyServerStones(msg.stones);
         this.applyServerDucks(msg.ducks);
+        if (msg.lobster) {
+          this.applyServerLobster(msg.lobster);
+        }
         for (const remote of this.remotePlayers.values()) {
           remote.snapshot.hp = MAX_HP;
           remote.snapshot.leftHandDucks = 0;
@@ -953,6 +1091,12 @@ export class RuinsGameEngine {
     }
     this.ducks = createInitialDucks();
     this.applyServerDucks(this.ducks);
+    this.lobsterState = createInitialLobsterBoss();
+    this.lobsterHitFlashTimer = 0;
+    this.lobsterEmergeBubbleTimer = 0;
+    this.lobsterHighlightAmount = 0;
+    this.lobsterNetSyncAccum = 0;
+    this.refreshLobsterNameplate();
     this.player = this.createInitialPlayer();
     this.boy.updateHeldDucks(0, 0);
     this.prevTallestStack = 1;
@@ -960,6 +1104,7 @@ export class RuinsGameEngine {
     if (clearScores) {
       this.localScore = 0;
       this.opponentScore = 0;
+      this.lobsterDefeats = 0;
     }
     this.sunLight.shadow.needsUpdate = true;
   }
@@ -1126,6 +1271,7 @@ export class RuinsGameEngine {
         type: 'p2p:round_reset',
         stones: this.stones.map((s) => ({ ...s })),
         ducks: this.ducks.map((d) => ({ ...d })),
+        lobster: { ...this.lobsterState },
         hostScore: this.localScore,
         guestScore: this.opponentScore,
       });
@@ -1181,15 +1327,8 @@ export class RuinsGameEngine {
     }
   }
 
-  public setCharacter(character: CharacterKind, name?: string): void {
-    const nextName =
-      name !== undefined
-        ? sanitizeDisplayName(name, character)
-        : this.playerName === 'Leo' || this.playerName === 'Maya'
-          ? character === 'girl'
-            ? 'Maya'
-            : 'Leo'
-          : this.playerName;
+  public setCharacter(character: CharacterKind): void {
+    const nextName = fixedCharacterName(character);
 
     const characterChanged = character !== this.characterKind;
     this.characterKind = character;
@@ -1567,19 +1706,21 @@ export class RuinsGameEngine {
       rawForward /= rawMag;
     }
 
+    const isKnockedOut = this.player.hp <= 0 || Boolean(this.winnerName);
+
     // Transform WASD / Arrow / Touch input strictly relative to camera horizontal facing
     const sinY = Math.sin(this.cameraYaw);
     const cosY = Math.cos(this.cameraYaw);
-    const worldMoveX = rawRight * cosY - rawForward * sinY;
-    const worldMoveZ = -rawRight * sinY - rawForward * cosY;
+    const worldMoveX = isKnockedOut ? 0 : rawRight * cosY - rawForward * sinY;
+    const worldMoveZ = isKnockedOut ? 0 : -rawRight * sinY - rawForward * cosY;
 
     this.touchJumpHoldTimer = Math.max(0, this.touchJumpHoldTimer - dt);
-    const jumpHeld = this.keysHeld.has('Space') || this.touchJumpHoldTimer > 0;
+    const jumpHeld = !isKnockedOut && (this.keysHeld.has('Space') || this.touchJumpHoldTimer > 0);
     const stepRes = stepPlayerPhysics(
       this.player,
       worldMoveX,
       worldMoveZ,
-      this.jumpJustPressed,
+      !isKnockedOut && this.jumpJustPressed,
       jumpHeld,
       dt,
       this.stones,
@@ -1630,14 +1771,21 @@ export class RuinsGameEngine {
       this.handleThrowDuck();
     }
 
-    // Step active flying duck projectiles + yellow glowing trail ribbons
+    // Step active flying duck projectiles + yellow glowing trail ribbons & green water shots
     this.stepVisualProjectiles(dt);
+    this.stepGreenWaterProjectiles(dt);
 
     // Offline AI bot simulation when in AI mode, OR Host duck respawns/round timer in PeerJS P2P
     if (this.roomMode === 'ai') {
       this.stepOfflineSimulation(dt);
+      if (!this.winnerName) {
+        this.stepLobsterBossServer(dt);
+      }
     } else if (this.mpConnected && this.peerRole === 'host') {
       this.stepPeerHostTimers(dt);
+      if (!this.winnerName) {
+        this.stepLobsterBossServer(dt);
+      }
     }
 
     // Throttled PeerJS P2P state broadcast (~25Hz + immediate on carry/grounded/held-duck edge)
@@ -1661,7 +1809,7 @@ export class RuinsGameEngine {
   }
 
   private handleTapWorld(clientX: number, clientY: number): boolean {
-    if (this.phase !== 'playing') return false;
+    if (this.phase !== 'playing' || this.player.hp <= 0 || this.winnerName) return false;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
@@ -1744,6 +1892,7 @@ export class RuinsGameEngine {
   }
 
   private handleInteract(): void {
+    if (this.player.hp <= 0 || this.winnerName) return;
     if (this.player.carriedStoneId === null) {
       // 1. Prioritize grabbing a pond duck when near pond and hand slots (<2 per hand) are free
       const duckCandidate = findDuckGrabCandidate(this.player, this.ducks);
@@ -1863,6 +2012,35 @@ export class RuinsGameEngine {
     this.pushHudSnapshot(true);
   }
 
+  private isLobsterAttackable(): boolean {
+    return (
+      (this.lobsterState.phase === 'emerging' || this.lobsterState.phase === 'active') &&
+      this.lobsterState.warpState !== 'vanishing' &&
+      this.lobsterState.hp > 0
+    );
+  }
+
+  private getTargetPosition(targetId: string | null): { id: string; x: number; y: number; z: number } | null {
+    if (!targetId) return null;
+    if (targetId === LOBSTER_BOSS_ID) {
+      if (!this.isLobsterAttackable()) return null;
+      return {
+        id: LOBSTER_BOSS_ID,
+        x: this.lobsterState.x,
+        y: this.lobsterState.y,
+        z: this.lobsterState.z,
+      };
+    }
+    const remote = this.remotePlayers.get(targetId);
+    if (!remote) return null;
+    return {
+      id: remote.snapshot.id,
+      x: remote.x,
+      y: remote.y,
+      z: remote.z,
+    };
+  }
+
   private updateLockedTarget(): void {
     const hasDuck =
       this.phase === 'playing' &&
@@ -1870,7 +2048,7 @@ export class RuinsGameEngine {
       this.player.carriedStoneId === null &&
       this.player.leftHandDucks + this.player.rightHandDucks > 0;
 
-    if (!hasDuck || this.remotePlayers.size === 0) {
+    if (!hasDuck || (this.remotePlayers.size === 0 && !this.isLobsterAttackable())) {
       this.lockedTargetId = null;
       return;
     }
@@ -1888,6 +2066,14 @@ export class RuinsGameEngine {
         z: remote.z,
       });
     }
+    if (this.isLobsterAttackable()) {
+      candidates.push({
+        id: LOBSTER_BOSS_ID,
+        x: this.lobsterState.x,
+        y: this.lobsterState.y,
+        z: this.lobsterState.z,
+      });
+    }
 
     const match = findConeTargetOpponent(
       { x: this.player.x, y: this.player.y, z: this.player.z },
@@ -1901,15 +2087,15 @@ export class RuinsGameEngine {
   }
 
   private handleThrowDuck(): void {
-    if (this.winnerName) return;
+    if (this.winnerName || this.player.hp <= 0) return;
     if (this.player.carriedStoneId !== null) return;
     const total = this.player.leftHandDucks + this.player.rightHandDucks;
     if (total <= 0) return;
 
     // Refresh forward-cone target lock right as the player releases the throw
     this.updateLockedTarget();
-    const lockedTarget = this.lockedTargetId ? this.remotePlayers.get(this.lockedTargetId) : undefined;
-    const targetId = lockedTarget ? lockedTarget.snapshot.id : null;
+    const lockedTarget = this.getTargetPosition(this.lockedTargetId);
+    const targetId = lockedTarget ? lockedTarget.id : null;
 
     let hand: 'left' | 'right' = 'left';
     if (this.player.leftHandDucks >= this.player.rightHandDucks && this.player.leftHandDucks > 0) {
@@ -1929,8 +2115,9 @@ export class RuinsGameEngine {
     this.camera.getWorldDirection(_camFwdVec);
 
     if (lockedTarget) {
+      const targetCenterOffset = lockedTarget.id === LOBSTER_BOSS_ID ? 0.94 : 0.88;
       const dx = lockedTarget.x - this.player.x;
-      const dy = lockedTarget.y + 0.88 - (this.player.y + 1.05);
+      const dy = lockedTarget.y + targetCenterOffset - (this.player.y + 1.05);
       const dz = lockedTarget.z - this.player.z;
       const horizDist = Math.hypot(dx, dz);
 
@@ -2086,9 +2273,13 @@ export class RuinsGameEngine {
     }
 
     this.updateLockedTarget();
-    const lockedActor = this.lockedTargetId ? this.remotePlayers.get(this.lockedTargetId) : undefined;
+    const lockedActor = this.getTargetPosition(this.lockedTargetId);
     if (lockedActor) {
-      _aimTarget.set(lockedActor.x, lockedActor.y + 0.95, lockedActor.z);
+      _aimTarget.set(
+        lockedActor.x,
+        lockedActor.y + (lockedActor.id === LOBSTER_BOSS_ID ? 0.98 : 0.95),
+        lockedActor.z,
+      );
     }
 
     const horizSpeed = Math.hypot(this.player.vx, this.player.vz);
@@ -2112,6 +2303,83 @@ export class RuinsGameEngine {
     // Update grounded contact shadow for the boy (fades & shrinks cleanly during jumps)
     const boyGroundY = this.getShadowSupportY(this.player.x, this.player.z, this.player.y, null);
     this.boyShadow.update(boyGroundY);
+
+    // Update Evil Lobster Kid boss transform, emergence/warp splash, cone lock highlight, & animations
+    this.lobsterHitFlashTimer = Math.max(0, this.lobsterHitFlashTimer - safeDt);
+    const warpState = this.lobsterState.warpState ?? 'none';
+    const lobsterVisible =
+      this.lobsterState.phase === 'emerging' ||
+      (this.lobsterState.phase === 'active' &&
+        (warpState === 'none' || warpState === 'spawning' || this.lobsterState.y > -1.35)) ||
+      (this.lobsterState.phase === 'defeated' && this.lobsterState.y > -1.55);
+    this.lobsterRig.root.visible = lobsterVisible;
+    if (lobsterVisible) {
+      this.lobsterRig.root.position.set(this.lobsterState.x, this.lobsterState.y, this.lobsterState.z);
+      this.lobsterRig.root.rotation.y = this.lobsterState.yaw;
+
+      let warpScale = 1;
+      if (warpState === 'vanishing') {
+        const dur = this.lobsterState.hp <= 10 ? 0.16 : 0.20;
+        const p = 1 - Math.max(0, Math.min(1, (this.lobsterState.warpTimer ?? 0) / dur));
+        warpScale = Math.max(0.25, 1 - p * 0.72);
+      } else if (warpState === 'spawning') {
+        const dur = this.lobsterState.hp <= 10 ? 0.18 : 0.24;
+        const p = 1 - Math.max(0, Math.min(1, (this.lobsterState.warpTimer ?? 0) / dur));
+        warpScale = 0.45 + 0.55 * (1 - Math.pow(1 - p, 2)) + Math.sin(p * Math.PI) * 0.12;
+      }
+      this.lobsterRig.root.scale.setScalar(warpScale);
+
+      const isLobsterTargeted = this.phase === 'playing' && this.lockedTargetId === LOBSTER_BOSS_ID;
+      this.lobsterHighlightAmount = THREE.MathUtils.damp(
+        this.lobsterHighlightAmount,
+        isLobsterTargeted ? 1 : 0,
+        12,
+        safeDt,
+      );
+      this.lobsterRig.setTargetHighlight(this.lobsterHighlightAmount);
+      this.lobsterTargetRing.visible = this.lobsterHighlightAmount > 0.02;
+      if (this.lobsterTargetRing.visible) {
+        this.lobsterTargetRingMat.opacity =
+          this.lobsterHighlightAmount * (0.48 + Math.sin(this.elapsed * 5.2) * 0.12);
+        this.lobsterTargetRing.scale.setScalar(0.96 + Math.sin(this.elapsed * 4.2) * 0.05);
+      }
+
+      const targetLookup = this.lobsterState.targetPlayerId
+        ? this.lobsterState.targetPlayerId === this.localPlayerId
+          ? this.player
+          : this.remotePlayers.get(this.lobsterState.targetPlayerId)
+        : undefined;
+      if (targetLookup) {
+        _lookTargetPos.set(targetLookup.x, targetLookup.y + 1.0, targetLookup.z);
+      }
+
+      this.lobsterRig.updateAnimation({
+        dt: safeDt,
+        elapsed: this.elapsed,
+        speed: Math.hypot(this.lobsterState.vx, this.lobsterState.vz),
+        grounded: this.lobsterState.grounded,
+        emerging: this.lobsterState.phase === 'emerging' || warpState === 'spawning',
+        windingUp: this.lobsterState.windupTimer > 0,
+        hitFlash: Math.min(1, this.lobsterHitFlashTimer / 0.25),
+        lookTargetPos: targetLookup ? _lookTargetPos : null,
+      });
+
+      this.lobsterNameplate.visible = this.isLobsterAttackable();
+      const lobsterGroundY = this.getShadowSupportY(
+        this.lobsterState.x,
+        this.lobsterState.z,
+        this.lobsterState.y,
+        null,
+      );
+      const showShadow = warpState !== 'vanishing' && this.lobsterState.y > lobsterGroundY - 0.35;
+      this.lobsterShadow.mesh.visible = showShadow;
+      if (showShadow) {
+        this.lobsterShadow.update(lobsterGroundY);
+      }
+    } else {
+      this.lobsterShadow.mesh.visible = false;
+      this.lobsterTargetRing.visible = false;
+    }
 
     // Smoothly interpolate & animate all remote multiplayer companions
     for (const remote of this.remotePlayers.values()) {
@@ -2314,10 +2582,289 @@ export class RuinsGameEngine {
       pv.trail.dispose();
     }
     this.projectiles.clear();
+    for (const gw of this.greenWaterProjectiles.values()) {
+      this.scene.remove(gw.mesh);
+      this.scene.remove(gw.trail.mesh);
+      gw.trail.dispose();
+    }
+    this.greenWaterProjectiles.clear();
     for (const b of this.impactBounces) {
       this.scene.remove(b.mesh);
     }
     this.impactBounces.length = 0;
+  }
+
+  private refreshLobsterNameplate(): void {
+    const label = `${this.lobsterState.name} · ${this.lobsterState.hp}/${this.lobsterState.maxHp} HP`;
+    if (this.lastLobsterLabel === label) return;
+    this.lastLobsterLabel = label;
+    const img = this.lobsterNameplateTex.image as HTMLCanvasElement | undefined;
+    if (!img) return;
+    const ctx = img.getContext('2d');
+    if (!ctx) return;
+    drawNameplateCanvas(ctx, img.width, img.height, label, 'lobster');
+    this.lobsterNameplateTex.needsUpdate = true;
+  }
+
+  private applyServerLobster(srv: LobsterBossState): void {
+    const prevPhase = this.lobsterState.phase;
+    const prevWarpState = this.lobsterState.warpState ?? 'none';
+    const prevX = this.lobsterState.x;
+    const prevY = this.lobsterState.y;
+    const prevZ = this.lobsterState.z;
+    this.lobsterState = { ...srv };
+    this.refreshLobsterNameplate();
+    if (prevPhase !== 'emerging' && srv.phase === 'emerging') {
+      this.audio.playLobsterEmerge();
+      this.envAssets.spawnBurst(srv.x, 0.06, srv.z, 0xdcf7fc, 12, 3.2);
+    } else if (prevWarpState !== 'vanishing' && srv.warpState === 'vanishing') {
+      this.envAssets.spawnBurst(prevX, Math.max(0.08, prevY + 0.45), prevZ, 0x62e3ff, 12, 3.3);
+      this.envAssets.spawnBurst(prevX, Math.max(0.08, prevY + 0.25), prevZ, 0xdcf7fc, 8, 2.5);
+    } else if (prevWarpState !== 'spawning' && srv.warpState === 'spawning') {
+      const spawnY = Math.max(0.08, srv.warpTargetY ?? srv.y);
+      this.audio.playLobsterEmerge();
+      this.envAssets.spawnBurst(srv.x, spawnY + 0.25, srv.z, 0x62e3ff, 14, 3.8);
+      this.envAssets.spawnBurst(srv.x, spawnY + 0.45, srv.z, 0xff5a3c, 8, 2.8);
+    }
+  }
+
+  private spawnGreenWaterProjectile(proj: GreenWaterProjectile): void {
+    if (this.greenWaterProjectiles.has(proj.id)) return;
+    const group = new THREE.Group();
+    const core = new THREE.Mesh(this.greenWaterCoreGeo, this.greenWaterMat);
+    const halo = new THREE.Mesh(this.greenWaterHaloGeo, this.greenWaterHaloMat);
+    group.add(core, halo);
+    group.position.set(proj.x, proj.y, proj.z);
+    this.scene.add(group);
+
+    const trail = new DuckYellowTrailEffect({ headHex: 0xc2ff6e, tailHex: 0x26c74a });
+    this.scene.add(trail.mesh);
+
+    this.greenWaterProjectiles.set(proj.id, {
+      data: { ...proj },
+      mesh: group,
+      trail,
+    });
+  }
+
+  private handleGreenWaterImpact(
+    id: string,
+    hit: 'player' | 'stone' | 'building' | 'ground',
+    x: number,
+    y: number,
+    z: number,
+    targetPlayerId?: string,
+  ): void {
+    const gw = this.greenWaterProjectiles.get(id);
+    if (gw) {
+      this.scene.remove(gw.mesh);
+      this.scene.remove(gw.trail.mesh);
+      gw.trail.dispose();
+      this.greenWaterProjectiles.delete(id);
+    }
+
+    this.envAssets.spawnBurst(x, y, z, 0x3ef068, hit === 'player' ? 12 : 8, 3.1);
+    this.envAssets.spawnBurst(x, y, z, 0xc2ff6e, 6, 2.5);
+
+    if (hit === 'player') {
+      const isLocal = targetPlayerId === this.localPlayerId || targetPlayerId === 'local';
+      this.audio.playGreenWaterHit(isLocal);
+      this.trauma = Math.min(1, this.trauma + (isLocal ? 0.32 : 0.14));
+    } else if (hit === 'stone' || hit === 'building') {
+      this.audio.playDuckBlock();
+    }
+  }
+
+  private stepLobsterBossServer(dt: number): void {
+    const prevPhase = this.lobsterState.phase;
+    const prevHp = this.lobsterState.hp;
+    const prevWarpState = this.lobsterState.warpState ?? 'none';
+
+    const targets = [
+      {
+        id: this.localPlayerId,
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        hp: this.player.hp,
+      },
+      ...Array.from(this.remotePlayers.values()).map((r) => ({
+        id: r.snapshot.id,
+        x: r.x,
+        y: r.y,
+        z: r.z,
+        hp: r.snapshot.hp ?? MAX_HP,
+      })),
+    ];
+
+    stepLobsterBoss(
+      this.lobsterState,
+      targets,
+      this.stones,
+      dt,
+      {
+        onStartEmerge: () => {
+          this.audio.playLobsterEmerge();
+          this.envAssets.spawnBurst(this.lobsterState.x, 0.06, this.lobsterState.z, 0xdcf7fc, 14, 3.4);
+          this.pushHudSnapshot(true);
+        },
+        onShootGreenWater: (dirX, dirY, dirZ) => {
+          const proj: GreenWaterProjectile = {
+            id: `gw-${Date.now()}-${Math.floor(Math.random() * 1e5)}`,
+            ownerId: LOBSTER_BOSS_ID,
+            x: this.lobsterState.x + dirX * 0.45,
+            y: this.lobsterState.y + 1.08,
+            z: this.lobsterState.z + dirZ * 0.45,
+            vx: dirX * GREEN_WATER_SPEED,
+            vy: dirY * GREEN_WATER_SPEED,
+            vz: dirZ * GREEN_WATER_SPEED,
+            age: 0,
+          };
+          this.spawnGreenWaterProjectile(proj);
+          this.lobsterRig.triggerShootAnim();
+          this.audio.playGreenWaterShoot();
+          if (this.mpConnected && this.peerRole === 'host') {
+            this.peerClient.send({ type: 'p2p:green_water_spawned', projectile: proj });
+          }
+        },
+        onRespawnFromWater: () => {
+          this.refreshLobsterNameplate();
+          this.pushHudSnapshot(true);
+        },
+        onWarpVanish: (vx, vy, vz) => {
+          this.envAssets.spawnBurst(vx, Math.max(0.08, vy + 0.45), vz, 0x62e3ff, 12, 3.3);
+          this.envAssets.spawnBurst(vx, Math.max(0.08, vy + 0.25), vz, 0xdcf7fc, 8, 2.5);
+        },
+        onWarpSpawn: (sx, sy, sz) => {
+          this.audio.playLobsterEmerge();
+          this.envAssets.spawnBurst(sx, Math.max(0.08, sy + 0.25), sz, 0x62e3ff, 14, 3.8);
+          this.envAssets.spawnBurst(sx, Math.max(0.08, sy + 0.45), sz, 0xff5a3c, 8, 2.8);
+        },
+      },
+      WORLD_COLLIDERS,
+    );
+
+    if (this.lobsterState.phase === 'emerging') {
+      this.lobsterEmergeBubbleTimer -= dt;
+      if (this.lobsterEmergeBubbleTimer <= 0) {
+        this.lobsterEmergeBubbleTimer = 0.12;
+        this.envAssets.spawnBurst(this.lobsterState.x, 0.04, this.lobsterState.z, 0xdcf7fc, 4, 1.9);
+      }
+    }
+
+    if (this.mpConnected && this.peerRole === 'host') {
+      this.lobsterNetSyncAccum += dt;
+      if (
+        prevPhase !== this.lobsterState.phase ||
+        prevHp !== this.lobsterState.hp ||
+        prevWarpState !== (this.lobsterState.warpState ?? 'none') ||
+        this.lobsterNetSyncAccum >= 0.06
+      ) {
+        this.lobsterNetSyncAccum = 0;
+        this.peerClient.send({
+          type: 'p2p:lobster_state',
+          lobster: { ...this.lobsterState },
+        });
+      }
+    }
+
+    if (prevPhase !== this.lobsterState.phase) {
+      this.refreshLobsterNameplate();
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  private stepGreenWaterProjectiles(dt: number): void {
+    const actors = [
+      {
+        id: this.localPlayerId ?? 'local',
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        yaw: this.player.yaw,
+        carriedStoneId: this.player.carriedStoneId,
+      },
+      ...Array.from(this.remotePlayers.values()).map((remote) => ({
+        id: remote.snapshot.id,
+        x: remote.x,
+        y: remote.y,
+        z: remote.z,
+        yaw: remote.yaw,
+        carriedStoneId: remote.snapshot.carriedStoneId,
+      })),
+    ];
+
+    for (const [id, gw] of this.greenWaterProjectiles) {
+      const res = stepGreenWaterProjectile(
+        gw.data,
+        dt,
+        this.stones,
+        actors,
+        WORLD_COLLIDERS,
+        POND_ZONES,
+      );
+      gw.mesh.position.set(gw.data.x, gw.data.y, gw.data.z);
+      const pulse = 1 + Math.sin(gw.data.age * 20) * 0.14;
+      gw.mesh.scale.set(pulse, 1 / Math.sqrt(pulse), pulse);
+
+      _projWorldPos.set(gw.data.x, gw.data.y, gw.data.z);
+      gw.trail.pushPoint(_projWorldPos, this.camera.position);
+
+      if (res.impact) {
+        const isAuthoritative = this.roomMode === 'ai' || !this.mpConnected || this.peerRole === 'host';
+        if (isAuthoritative) {
+          if (res.impact.hit === 'player' && res.impact.targetPlayerId && !this.winnerName) {
+            if (res.impact.targetPlayerId === this.localPlayerId) {
+              this.player.hp = Math.max(0, this.player.hp - 1);
+            } else if (this.offlineBot && res.impact.targetPlayerId === this.offlineBot.id) {
+              this.offlineBot.hp = Math.max(0, this.offlineBot.hp - 1);
+            } else {
+              const remote = this.remotePlayers.get(res.impact.targetPlayerId);
+              if (remote) {
+                remote.snapshot.hp = Math.max(0, remote.snapshot.hp - 1);
+                this.refreshRemoteNameplate(remote);
+              }
+            }
+            this.checkTeamDefeat();
+          }
+
+          this.handleGreenWaterImpact(
+            id,
+            res.impact.hit,
+            res.impact.x,
+            res.impact.y,
+            res.impact.z,
+            res.impact.targetPlayerId,
+          );
+
+          if (this.mpConnected && this.peerRole === 'host') {
+            const guestRemote = this.remotePlayers.get('peer-guest');
+            this.peerClient.send({
+              type: 'p2p:green_water_impact',
+              id,
+              hit: res.impact.hit,
+              x: res.impact.x,
+              y: res.impact.y,
+              z: res.impact.z,
+              targetPlayerId: res.impact.targetPlayerId,
+              hostHp: this.player.hp,
+              guestHp: guestRemote ? guestRemote.snapshot.hp : MAX_HP,
+              hostScore: this.localScore,
+              guestScore: this.opponentScore,
+              winnerName: this.winnerName,
+            });
+          }
+          this.pushHudSnapshot(true);
+        } else {
+          gw.mesh.visible = false;
+        }
+      } else if (gw.data.age > 4.5) {
+        this.scene.remove(gw.mesh);
+        this.scene.remove(gw.trail.mesh);
+        gw.trail.dispose();
+        this.greenWaterProjectiles.delete(id);
+      }
+    }
   }
 
   private handleVisualProjectileImpact(
@@ -2418,6 +2965,8 @@ export class RuinsGameEngine {
       z: number;
       yaw: number;
       carriedStoneId: string | null;
+      hitRadius?: number;
+      hitHeight?: number;
     }> = [
       {
         id: this.localPlayerId ?? 'local',
@@ -2436,6 +2985,18 @@ export class RuinsGameEngine {
         z: remote.z,
         yaw: remote.yaw,
         carriedStoneId: remote.snapshot.carriedStoneId,
+      });
+    }
+    if (this.isLobsterAttackable()) {
+      actors.push({
+        id: LOBSTER_BOSS_ID,
+        x: this.lobsterState.x,
+        y: this.lobsterState.y,
+        z: this.lobsterState.z,
+        yaw: this.lobsterState.yaw,
+        carriedStoneId: null,
+        hitRadius: LOBSTER_HIT_RADIUS,
+        hitHeight: LOBSTER_HEIGHT,
       });
     }
 
@@ -2458,36 +3019,45 @@ export class RuinsGameEngine {
         if (isAuthoritative) {
           let impactedHp: number | undefined;
           if (res.impact.hit === 'player' && res.impact.targetPlayerId && !this.winnerName) {
-            if (res.impact.targetPlayerId === this.localPlayerId) {
+            if (res.impact.targetPlayerId === LOBSTER_BOSS_ID) {
+              this.lobsterState.hp = Math.max(0, this.lobsterState.hp - 1);
+              impactedHp = this.lobsterState.hp;
+              this.lobsterHitFlashTimer = 0.28;
+              if (this.lobsterState.hp > 0 && (this.lobsterState.warpState ?? 'none') === 'none') {
+                this.lobsterState.warpCooldown = Math.max(
+                  0.15,
+                  (this.lobsterState.warpCooldown ?? 3.0) - (this.lobsterState.hp <= 10 ? 1.4 : 1.0),
+                );
+              }
+              if (this.lobsterState.hp === 0) {
+                this.lobsterState.phase = 'defeated';
+                this.lobsterState.timer = 0;
+                this.lobsterState.windupTimer = 0;
+                this.lobsterDefeats += 1;
+                this.winnerName = 'Team Victory';
+                this.localScore += 1;
+                this.offlineResetTimer = 4.5;
+                this.audio.playCairnCelebration();
+                this.trauma = Math.min(1, this.trauma + 0.28);
+                this.envAssets.spawnBurst(this.lobsterState.x, 0.45, this.lobsterState.z, 0xdcf7fc, 14, 3.6);
+                this.envAssets.spawnBurst(this.lobsterState.x, 0.75, this.lobsterState.z, 0xffd24a, 10, 3.0);
+              }
+              this.refreshLobsterNameplate();
+            } else if (res.impact.targetPlayerId === this.localPlayerId) {
               this.player.hp = Math.max(0, this.player.hp - 1);
               impactedHp = this.player.hp;
-              if (this.player.hp === 0) {
-                const opp = this.offlineBot ?? Array.from(this.remotePlayers.values())[0]?.snapshot;
-                this.winnerName = opp ? opp.name : 'Opponent';
-                this.opponentScore += 1;
-                this.offlineResetTimer = 3.5;
-              }
+              this.checkTeamDefeat();
             } else if (this.offlineBot && res.impact.targetPlayerId === this.offlineBot.id) {
               this.offlineBot.hp = Math.max(0, this.offlineBot.hp - 1);
               impactedHp = this.offlineBot.hp;
-              if (this.offlineBot.hp === 0) {
-                this.winnerName = this.playerName;
-                this.localScore += 1;
-                this.offlineResetTimer = 3.5;
-                this.audio.playCairnCelebration();
-              }
+              this.checkTeamDefeat();
             } else {
               const remote = this.remotePlayers.get(res.impact.targetPlayerId);
               if (remote) {
                 remote.snapshot.hp = Math.max(0, remote.snapshot.hp - 1);
                 impactedHp = remote.snapshot.hp;
                 this.refreshRemoteNameplate(remote);
-                if (remote.snapshot.hp === 0) {
-                  this.winnerName = this.playerName;
-                  this.localScore += 1;
-                  this.offlineResetTimer = 3.5;
-                  this.audio.playCairnCelebration();
-                }
+                this.checkTeamDefeat();
               }
             }
           }
@@ -2517,6 +3087,9 @@ export class RuinsGameEngine {
               hostScore: this.localScore,
               guestScore: this.opponentScore,
               winnerName: this.winnerName,
+              lobsterHp: this.lobsterState.hp,
+              lobsterPhase: this.lobsterState.phase,
+              lobsterDefeats: this.lobsterDefeats,
             });
           }
           this.pushHudSnapshot(true);
@@ -2606,7 +3179,28 @@ export class RuinsGameEngine {
       });
     } else if (this.offlineBot.character !== botChar) {
       this.offlineBot.character = botChar;
-      this.offlineBot.name = botChar === 'girl' ? 'Maya (Bot)' : 'Leo (Bot)';
+      this.offlineBot.name = botChar === 'girl' ? 'AI Girl' : 'AI Boy';
+    }
+  }
+
+  private checkTeamDefeat(): void {
+    if (this.winnerName) return;
+    const localAlive = this.player.hp > 0;
+    let teammateAlive = false;
+    if (this.roomMode === 'ai' && this.offlineBot) {
+      teammateAlive = this.offlineBot.hp > 0;
+    } else if (this.remotePlayers.size > 0) {
+      for (const r of this.remotePlayers.values()) {
+        if ((r.snapshot.hp ?? MAX_HP) > 0) {
+          teammateAlive = true;
+          break;
+        }
+      }
+    }
+    if (!localAlive && !teammateAlive) {
+      this.winnerName = 'Evil Lobster Kid';
+      this.opponentScore += 1;
+      this.offlineResetTimer = 4.0;
     }
   }
 
@@ -2633,6 +3227,19 @@ export class RuinsGameEngine {
     this.ensureOfflineBotSynced();
     const bot = this.offlineBot;
     if (!bot) return;
+
+    const bossTarget = this.isLobsterAttackable()
+      ? {
+          id: LOBSTER_BOSS_ID,
+          x: this.lobsterState.x,
+          y: this.lobsterState.y,
+          z: this.lobsterState.z,
+          vx: this.lobsterState.vx,
+          vz: this.lobsterState.vz,
+          hp: this.lobsterState.hp,
+          totalDucks: 0,
+        }
+      : null;
 
     stepBotAgent(
       bot,
@@ -2685,6 +3292,7 @@ export class RuinsGameEngine {
             vy: dirY * DUCK_THROW_SPEED + DUCK_THROW_UP * 0.35,
             vz: dirZ * DUCK_THROW_SPEED,
             age: 0,
+            targetId: this.isLobsterAttackable() ? LOBSTER_BOSS_ID : undefined,
           };
           this.spawnVisualProjectile(proj);
           this.remotePlayers.get(bot.id)?.rig.triggerThrowAnim(hand);
@@ -2717,6 +3325,7 @@ export class RuinsGameEngine {
           }
         },
       },
+      bossTarget,
     );
 
     this.upsertRemotePlayer({
@@ -2962,6 +3571,10 @@ export class RuinsGameEngine {
 
     const primaryOpponent = remoteList[0] ?? null;
     const ducksInPonds = this.ducks.reduce((acc, d) => acc + (d.active ? 1 : 0), 0);
+    const lobsterSpawnSeconds =
+      this.lobsterState.phase === 'submerged'
+        ? Math.max(0, Math.ceil(this.lobsterState.timer))
+        : null;
 
     const key = [
       this.phase,
@@ -2987,6 +3600,10 @@ export class RuinsGameEngine {
       this.peerStatus,
       this.peerError ?? '',
       this.peerRole ?? '',
+      this.lobsterState.hp,
+      this.lobsterState.phase,
+      lobsterSpawnSeconds ?? -1,
+      this.lobsterDefeats,
       remoteList.map((r) => `${r.id}:${r.name}:${r.character}:${r.hp}`).join(','),
     ].join('|');
 
@@ -3024,6 +3641,11 @@ export class RuinsGameEngine {
       peerStatus: this.peerStatus,
       peerError: this.peerError,
       peerRole: this.peerRole,
+      lobsterHp: this.lobsterState.hp,
+      lobsterMaxHp: MAX_LOBSTER_HP,
+      lobsterPhase: this.lobsterState.phase,
+      lobsterSpawnSeconds,
+      lobsterDefeats: this.lobsterDefeats,
     });
   }
 
@@ -3069,6 +3691,19 @@ export class RuinsGameEngine {
     this.stoneShadows.clear();
     this.boyShadow.dispose();
     this.oudShadow.dispose();
+    this.lobsterShadow.dispose();
+    this.lobsterRig.root.remove(this.lobsterNameplate);
+    this.lobsterRig.root.remove(this.lobsterTargetRing);
+    this.lobsterTargetRing.geometry.dispose();
+    this.lobsterTargetRingMat.dispose();
+    this.lobsterNameplateTex.dispose();
+    this.lobsterNameplateMat.dispose();
+    this.scene.remove(this.lobsterRig.root);
+    this.lobsterRig.dispose();
+    this.greenWaterCoreGeo.dispose();
+    this.greenWaterHaloGeo.dispose();
+    this.greenWaterMat.dispose();
+    this.greenWaterHaloMat.dispose();
     this.contactShadowSystem.dispose();
     if (this.oudAudio.isPlaying) {
       try {

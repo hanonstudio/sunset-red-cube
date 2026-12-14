@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { normalizeFourCharCode } from '../game/peerMultiplayer';
 import type { CharacterKind, HudSnapshot } from '../game/types';
 import type { LegalTab } from './LegalModal';
 
 interface TitleOverlayProps {
   hud: HudSnapshot;
-  onSelectCharacter: (character: CharacterKind, name?: string) => void;
+  onSelectCharacter: (character: CharacterKind) => void;
   onPlayVsAi: () => void;
   onCreatePeerRoom: () => void;
   onJoinPeerRoom: (roomCode: string) => void;
@@ -31,34 +31,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const [menuView, setMenuView] = useState<'main' | 'p2p'>(() =>
     getInvitePeerCodeFromUrl().length === 4 ? 'p2p' : 'main',
   );
-  const [nameInput, setNameInput] = useState(hud.playerName);
   const [joinCodeInput, setJoinCodeInput] = useState(() => getInvitePeerCodeFromUrl());
   const [copiedCode, setCopiedCode] = useState(false);
-
-  useEffect(() => {
-    setNameInput(hud.playerName);
-  }, [hud.playerName]);
-
-  const commitNickname = (): string => {
-    const clean = nameInput.trim().slice(0, 16) || (hud.character === 'girl' ? 'Maya' : 'Leo');
-    setNameInput(clean);
-    if (clean !== hud.playerName) {
-      onSelectCharacter(hud.character, clean);
-    }
-    return clean;
-  };
-
-  const handleChooseCharacter = (char: CharacterKind) => {
-    const trimmed = nameInput.trim();
-    const nextName =
-      !trimmed || trimmed === 'Leo' || trimmed === 'Maya'
-        ? char === 'girl'
-          ? 'Maya'
-          : 'Leo'
-        : trimmed;
-    setNameInput(nextName);
-    onSelectCharacter(char, nextName);
-  };
 
   const handleCopyRoomInvite = async () => {
     const code = hud.roomCode;
@@ -112,19 +86,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               Sunlit Ruins
             </h1>
             <p className="mt-1 text-xs font-medium text-[#4e6076]">
-              Duck dodgeball &amp; red-block strategy in ancient ruins
+              Co-op duck dodgeball &amp; red-block defense vs. Evil Lobster Kid
             </p>
           </div>
         </div>
 
-        {/* Character & Nickname Row */}
+        {/* Fixed Character Row */}
         <div className="mt-4 grid grid-cols-2 gap-2.5">
           <button
             type="button"
             data-testid="select-boy"
             onClick={(e) => {
               e.currentTarget.blur();
-              handleChooseCharacter('boy');
+              onSelectCharacter('boy');
             }}
             className={`px-3 py-2 rounded-xl border-2 text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
               hud.character === 'boy'
@@ -139,7 +113,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <circle cx="12.5" cy="19" r="2" fill="#fffef9" stroke="#34231f" strokeWidth="1.4" />
               <circle cx="19.5" cy="19" r="2" fill="#fffef9" stroke="#34231f" strokeWidth="1.4" />
             </svg>
-            <span className="text-xs font-bold truncate">Duck Cap Boy</span>
+            <span className="text-xs font-bold truncate">Boy</span>
           </button>
 
           <button
@@ -147,7 +121,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             data-testid="select-girl"
             onClick={(e) => {
               e.currentTarget.blur();
-              handleChooseCharacter('girl');
+              onSelectCharacter('girl');
             }}
             className={`px-3 py-2 rounded-xl border-2 text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
               hud.character === 'girl'
@@ -163,24 +137,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <circle cx="12.5" cy="19" r="2" fill="#fffef9" stroke="#34231f" strokeWidth="1.4" />
               <circle cx="19.5" cy="19" r="2" fill="#fffef9" stroke="#34231f" strokeWidth="1.4" />
             </svg>
-            <span className="text-xs font-bold truncate">Bucket Hat Girl</span>
+            <span className="text-xs font-bold truncate">Girl</span>
           </button>
         </div>
-
-        <label className="block mt-3">
-          <span className="block text-[11px] font-semibold text-[#4e6076] mb-1">
-            Nickname (Optional, no real name)
-          </span>
-          <input
-            type="text"
-            value={nameInput}
-            maxLength={16}
-            onChange={(e) => setNameInput(e.target.value)}
-            onBlur={commitNickname}
-            className="w-full px-3 py-2 rounded-lg border-2 border-[#cbb899] bg-[#fffaf0] text-sm font-semibold text-[#1f2b3d] focus:outline-none focus:border-[#3a495e]"
-            placeholder="Nickname"
-          />
-        </label>
 
         {menuView === 'main' ? (
           <div className="mt-5 flex flex-col gap-3">
@@ -190,12 +149,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               data-start="true"
               onClick={(e) => {
                 e.currentTarget.blur();
-                commitNickname();
                 onPlayVsAi();
               }}
               className="w-full px-5 py-3.5 rounded-xl bg-[#c94538] hover:bg-[#b5392d] active:translate-y-0.5 text-[#fffaf2] font-bold text-base border-2 border-[#34231f] shadow-[0_4px_0_#34231f] transition-transform cursor-pointer whitespace-nowrap"
             >
-              Play vs. AI Bot
+              Play Co-op with AI
             </button>
 
             <button
@@ -203,12 +161,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               data-testid="play-vs-real"
               onClick={(e) => {
                 e.currentTarget.blur();
-                commitNickname();
                 setMenuView('p2p');
               }}
               className="w-full px-5 py-3.5 rounded-xl bg-[#f7cf34] hover:bg-[#eec11d] active:translate-y-0.5 text-[#1f2b3d] font-bold text-base border-2 border-[#34231f] shadow-[0_4px_0_#34231f] transition-transform cursor-pointer whitespace-nowrap"
             >
-              Play vs. Real Player
+              Play Co-op with Real Player
             </button>
           </div>
         ) : (
@@ -221,7 +178,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               >
                 &larr; Back to Modes
               </button>
-              <span className="text-xs font-bold text-[#253244]">Online Peer-to-Peer</span>
+              <span className="text-xs font-bold text-[#253244]">Room Code Match</span>
             </div>
 
             {isHostingWaiting ? (
@@ -237,7 +194,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   data-testid="waiting-opponent-label"
                   className="mt-2 text-sm font-bold text-[#253244]"
                 >
-                  {hud.peerStatus === 'creating' ? 'Creating room...' : 'Waiting for opponent...'}
+                  {hud.peerStatus === 'creating' ? 'Creating room...' : 'Waiting for teammate...'}
                 </div>
                 <div className="mt-3 flex items-center justify-center gap-2">
                   <button
@@ -264,7 +221,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   disabled={isJoining}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    commitNickname();
                     onCreatePeerRoom();
                   }}
                   className="w-full px-5 py-3 rounded-xl bg-[#f7cf34] hover:bg-[#eec11d] disabled:opacity-60 text-[#1f2b3d] font-bold text-sm border-2 border-[#34231f] shadow-[0_3px_0_#34231f] cursor-pointer whitespace-nowrap"
@@ -281,7 +237,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    commitNickname();
                     onJoinPeerRoom(joinCodeInput);
                   }}
                   className="flex items-center gap-2"

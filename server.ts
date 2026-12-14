@@ -65,8 +65,42 @@ interface GameRoom {
   lastResetAt: number;
 }
 
+function parseCliPortAndHost(argv: string[]): { cliPort: number | null; cliHost: string | null } {
+  let cliPort: number | null = null;
+  let cliHost: string | null = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--port' || arg === '-p') {
+      const next = Number(argv[i + 1]);
+      if (Number.isFinite(next) && next >= 0) {
+        cliPort = next;
+        i += 1;
+      }
+    } else if (arg.startsWith('--port=')) {
+      const next = Number(arg.slice('--port='.length));
+      if (Number.isFinite(next) && next >= 0) {
+        cliPort = next;
+      }
+    } else if (arg === '--host') {
+      const val = argv[i + 1];
+      if (val && !val.startsWith('-')) {
+        cliHost = val;
+        i += 1;
+      } else {
+        cliHost = '0.0.0.0';
+      }
+    } else if (arg.startsWith('--host=')) {
+      const val = arg.slice('--host='.length).trim();
+      cliHost = val || '0.0.0.0';
+    }
+  }
+  return { cliPort, cliHost };
+}
+
+const { cliPort, cliHost } = parseCliPortAndHost(process.argv.slice(2));
 const envPort = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
-const PORT = Number.isFinite(envPort) && envPort >= 0 ? envPort : 3000;
+const PORT = cliPort ?? (Number.isFinite(envPort) && envPort >= 0 ? envPort : 3000);
+const HOST = cliHost ?? (process.env.HOST?.trim() || '0.0.0.0');
 const ROOT_DIR = process.cwd();
 const DEFAULT_ROOM = 'ruins';
 
@@ -328,7 +362,7 @@ function detachPlayerFromRoom(player: ServerPlayer | null): void {
   syncRoomBot(room);
 }
 
-export async function startServer(listenPort: number = PORT) {
+export async function startServer(listenPort: number = PORT, listenHost: string = HOST) {
   const app = express();
   app.disable('x-powered-by');
 
@@ -342,22 +376,47 @@ export async function startServer(listenPort: number = PORT) {
     next();
   });
 
+  let viteReady = process.env.NODE_ENV === 'production';
+  let viteServer: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
+
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     let playerCount = 0;
     for (const room of rooms.values()) {
       playerCount += room.players.size;
     }
-    res.json({ ok: true, rooms: rooms.size, players: playerCount });
+    res.json({ ok: true, ready: viteReady, rooms: rooms.size, players: playerCount });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+  const vitePromise =
+    process.env.NODE_ENV !== 'production'
+      ? import('vite')
+          .then(({ createServer: createViteServer }) =>
+            createViteServer({
+              server: { middlewareMode: true },
+              appType: 'spa',
+            }),
+          )
+          .then((vite) => {
+            viteServer = vite;
+            viteReady = true;
+            return vite;
+          })
+          .catch((err) => {
+            console.error('Failed to initialize Vite dev middleware:', err);
+            throw err;
+          })
+      : null;
+
+  if (vitePromise) {
+    app.use(async (req, res, next) => {
+      try {
+        const vite = viteServer ?? (await vitePromise);
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(express.static(distDir));
@@ -372,6 +431,9 @@ export async function startServer(listenPort: number = PORT) {
   }
 
   const server = http.createServer(app);
+  server.on('close', () => {
+    void viteServer?.close().catch(() => {});
+  });
   const wss = new WebSocketServer({
     server,
     path: '/ws',
@@ -965,11 +1027,13 @@ export async function startServer(listenPort: number = PORT) {
   }, 20000);
   maintenanceTimer.unref();
 
-  await new Promise<void>((resolve) => {
-    server.listen(listenPort, '0.0.0.0', () => {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(listenPort, listenHost, () => {
+      server.off('error', reject);
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : listenPort;
-      console.log(`Sunlit Ruins server listening on http://0.0.0.0:${boundPort} (WebSocket /ws)`);
+      console.log(`Sunlit Ruins server listening on http://${listenHost}:${boundPort} (WebSocket /ws)`);
       resolve();
     });
   });

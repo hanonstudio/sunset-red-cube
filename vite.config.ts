@@ -35,6 +35,9 @@ export default defineConfig(({command}) => {
         '@': path.resolve(rootDir, '.'),
       },
     },
+    optimizeDeps: {
+      entries: ['index.html'],
+    },
     server: {
       port: 3000,
       host: '0.0.0.0',

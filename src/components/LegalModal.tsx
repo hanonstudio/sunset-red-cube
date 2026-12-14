@@ -143,17 +143,16 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
                 <ul className="mt-2 list-disc pl-5 space-y-1.5">
                   <li>
-                    <strong>Real-Time Multiplayer Session Data (Volatile RAM Only):</strong> When connected to the{' '}
-                    <code>/ws</code> game server, we process a temporary random session ID, your chosen avatar
-                    (Boy or Girl), sanitized display nickname (max 16 characters), room code, and in-game spatial/combat
-                    coordinates. This data lives strictly in server memory during your session and is permanently deleted
-                    when you disconnect or the room empties.
+                    <strong>Real-Time Multiplayer Session Data (Volatile RAM Only):</strong> When connected to a
+                    multiplayer room, we process a temporary random peer/session ID, your chosen avatar
+                    (Boy or Girl), 4-character room code, and in-game spatial/combat
+                    coordinates. This data lives strictly in active memory during your session and is cleared
+                    when you disconnect or close the room.
                   </li>
                   <li>
                     <strong>Technical Transit Data:</strong> Standard network routing headers (such as IP address and
-                    WebSocket upgrade metadata) are processed in transit by our hosting infrastructure ({LEGAL_CONFIG.hostingRegion})
-                    to deliver the game and enforce payload/rate protections. We do not write player IP addresses to a
-                    user profile or persistent database.
+                    connection metadata) are processed in transit to deliver the game and establish peer-to-peer rooms.
+                    We do not write player IP addresses to a user profile or persistent database.
                   </li>
                   <li>
                     <strong>Browser Storage (Local Only):</strong> Depending on your consent settings, your browser may store
@@ -168,8 +167,8 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 <h3 className="font-display text-lg font-bold text-[#1f2b3d]">3. Legal Bases (EU / UK GDPR)</h3>
                 <ul className="mt-1.5 list-disc pl-5 space-y-1">
                   <li>
-                    <strong>Performance of Service (Art. 6(1)(b) GDPR):</strong> Processing temporary WebSocket room state,
-                    nickname, and avatar needed to run multiplayer rooms you choose to join.
+                    <strong>Performance of Service (Art. 6(1)(b) GDPR):</strong> Processing temporary session state,
+                    room code, and avatar needed to run co-op rooms you choose to join.
                   </li>
                   <li>
                     <strong>Legitimate Interests (Art. 6(1)(f) GDPR):</strong> Security headers, payload limits, and
@@ -370,10 +369,10 @@ export const LegalModal: React.FC<LegalModalProps> = ({
               <div>
                 <h3 className="font-display text-lg font-bold text-[#1f2b3d]">2. Fair Play &amp; Acceptable Conduct</h3>
                 <ul className="mt-1.5 list-disc pl-5 space-y-1">
-                  <li>Do not enter real full names, contact details, or personal identifiers into Nickname or Room fields.</li>
-                  <li>Do not use offensive, harassing, discriminatory, or unlawful nicknames or room codes.</li>
-                  <li>Do not tamper with WebSocket packets, flood rooms, or disrupt availability for other players.</li>
-                  <li>Single-player rooms feature an automated AI opponent clearly marked with &ldquo;(Bot)&rdquo;.</li>
+                  <li>Do not enter real full names, contact details, or personal identifiers into Room Code fields.</li>
+                  <li>Do not use offensive, harassing, discriminatory, or unlawful room codes.</li>
+                  <li>Do not tamper with network packets, flood rooms, or disrupt availability for other players.</li>
+                  <li>Co-op AI matches feature an automated AI teammate clearly marked as &ldquo;AI Boy&rdquo; or &ldquo;AI Girl&rdquo;.</li>
                 </ul>
               </div>
 
